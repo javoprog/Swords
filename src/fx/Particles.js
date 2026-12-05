@@ -38,8 +38,9 @@ const FRAGMENT = /* glsl */ `
 
 /** A pooled point-sprite emitter (presentation only — never feeds back into the sim). */
 class Pool {
-  constructor(max, { blending, softness, gravity, drag }) {
+  constructor(max, { blending, softness, gravity, drag, ground = () => 0 }) {
     this.max = max;
+    this.ground = ground;
     this.gravity = gravity;
     this.drag = drag;
     this.cursor = 0;
@@ -93,8 +94,9 @@ class Pool {
         q.vel.y -= this.gravity * dt;
         q.vel.multiplyScalar(Math.max(0, 1 - this.drag * dt));
         q.pos.addScaledVector(q.vel, dt);
-        if (q.pos.y < 0.01) {
-          q.pos.y = 0.01;
+        const floor = this.ground(q.pos.x, q.pos.z) + 0.01;
+        if (q.pos.y < floor) {
+          q.pos.y = floor;
           q.vel.y *= -0.3;
           q.vel.x *= 0.6;
           q.vel.z *= 0.6;
@@ -126,9 +128,10 @@ const RIGHT = new Vector3(1, 0, 0);
 
 /** Sparks for steel on steel, dust for bodies and boots meeting the sand. */
 export class Particles {
-  constructor(scene) {
-    this.sparks = new Pool(420, { blending: AdditiveBlending, softness: 0.1, gravity: 9.8, drag: 1.5 });
-    this.dust = new Pool(260, { blending: NormalBlending, softness: 0.0, gravity: -0.15, drag: 2.4 });
+  /** ground(x, z): terrain height the sparks bounce on and the dust settles to. */
+  constructor(scene, ground = () => 0) {
+    this.sparks = new Pool(420, { blending: AdditiveBlending, softness: 0.1, gravity: 9.8, drag: 1.5, ground });
+    this.dust = new Pool(260, { blending: NormalBlending, softness: 0.0, gravity: -0.15, drag: 2.4, ground });
     scene.add(this.sparks.points, this.dust.points);
   }
 

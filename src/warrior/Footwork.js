@@ -1,5 +1,6 @@
 import { Vector3 } from 'three';
 import { clamp, lerpAngle, smoothstep, wrapAngle } from '../math/util.js';
+import { FLAT_TERRAIN } from '../world/terrain.js';
 
 /**
  * Bladed fencing stance in body space (x = right, z = back, metres; yaw = toe-out in
@@ -12,6 +13,10 @@ export const STANCE = Object.freeze([
 
 const _home = new Vector3();
 const _lead = new Vector3();
+const _n = new Vector3();
+
+/** sin(atan(g)): a slope (rise per metre) as a tilt angle, without trig (deterministic). */
+const tilt = (g) => g / Math.sqrt(1 + g * g);
 
 function createFoot() {
   return {
@@ -19,6 +24,7 @@ function createFoot() {
     yaw: 0,
     lift: 0,
     pitch: 0,
+    roll: 0,
     stepping: false,
     t: 0,
     duration: 0.25,
@@ -31,12 +37,15 @@ function createFoot() {
 }
 
 /**
- * Procedural foot planting. Feet stay locked to the ground until the body has moved or
- * turned far enough away from where a foot belongs, then that foot steps — one at a time,
- * with a short overlap at speed — to a landing spot predicted from the current velocity.
+ * Procedural foot planting on the terrain. Feet stay locked to the ground until the body
+ * has moved or turned far enough away from where a foot belongs, then that foot steps —
+ * one at a time, with a short overlap at speed (and a quicker cadence when running) — to
+ * a landing spot predicted from the current velocity. Every foot sits on the terrain
+ * height under it and is pitched and rolled to the slope.
  */
 export class Footwork {
-  constructor() {
+  constructor(terrain = FLAT_TERRAIN) {
+    this.terrain = terrain;
     this.feet = [createFoot(), createFoot()];
     this.bob = 0;
     /** Feet that touched down during the last update (for footfall effects). */
@@ -52,7 +61,7 @@ export class Footwork {
     const sn = Math.sin(yaw);
     out.set(rootPos.x + x * c + z * sn, 0, rootPos.z - x * sn + z * c);
     if (lead) out.add(lead);
-    out.y = 0;
+    out.y = this.terrain.height(out.x, out.z);
     return yaw + s.yaw;
   }
 
@@ -61,15 +70,29 @@ export class Footwork {
       f.yaw = this.home(i, rootPos, yaw, crouch, null, f.pos);
       f.stepping = false;
       f.lift = 0;
-      f.pitch = 0;
       f.t = 0;
+      this._settle(f, 0);
     });
     this.bob = 0;
   }
 
+  /** Pitch and roll a foot to the ground under it (plus the step's own heel-toe pitch). */
+  _settle(f, stepPitch) {
+    this.terrain.normal(f.pos.x, f.pos.z, _n);
+    const c = Math.cos(f.yaw);
+    const s = Math.sin(f.yaw);
+    const ny = Math.max(_n.y, 0.2);
+    // Height gradient = (-nx, -nz) / ny; along the toes (-sin, -cos) and to the right (cos, -sin).
+    const along = (_n.x * s + _n.z * c) / ny;
+    const across = (-_n.x * c + _n.z * s) / ny;
+    f.pitch = stepPitch + tilt(along);
+    f.roll = tilt(across);
+  }
+
   update(dt, rootPos, yaw, velocity, crouch) {
     const speed = Math.hypot(velocity.x, velocity.z);
-    const duration = clamp(0.3 - speed * 0.07, 0.17, 0.3);
+    // Quicker cadence with speed: a walk takes ~0.22 s steps, a run ~0.13 s.
+    const duration = clamp(0.32 - speed * 0.06, 0.13, 0.3);
     _lead.set(velocity.x, 0, velocity.z).multiplyScalar(duration * 0.9);
 
     // Advance steps in flight. Their landing spot keeps tracking the body.
@@ -82,18 +105,20 @@ export class Footwork {
       const t = Math.min(f.t, 1);
       const e = smoothstep(t);
       f.pos.lerpVectors(f.from, f.to, e);
+      // Over a crest the straight line would dip into the hill: ride the ground.
+      f.pos.y = Math.max(f.pos.y, this.terrain.height(f.pos.x, f.pos.z));
       f.yaw = lerpAngle(f.fromYaw, f.toYaw, e);
       f.lift = Math.sin(Math.PI * t) * f.height;
       // Heel peels off first, then the foot lands heel-down.
-      f.pitch = -Math.sin(2 * Math.PI * t) * 0.28;
-      this.bob -= Math.sin(Math.PI * t) * 0.014;
+      this._settle(f, -Math.sin(2 * Math.PI * t) * 0.28);
+      this.bob -= Math.sin(Math.PI * t) * (0.014 + Math.min(speed, 4.5) * 0.004);
       if (f.t >= 1) {
         this.landed.push(i);
         f.stepping = false;
         f.pos.copy(f.to);
         f.yaw = f.toYaw;
         f.lift = 0;
-        f.pitch = 0;
+        this._settle(f, 0);
       }
     });
 
@@ -113,12 +138,12 @@ export class Footwork {
     const threshold = speed > 0.08 ? 0.07 : 0.11;
     if (best >= 0 && bestError > threshold) {
       const other = this.feet[1 - best];
-      if (!other.stepping || other.t > 0.75) {
+      if (!other.stepping || other.t > (speed > 2.4 ? 0.5 : 0.75)) {
         const f = this.feet[best];
         f.stepping = true;
         f.t = 0;
         f.duration = duration;
-        f.height = 0.055 + Math.min(speed, 2) * 0.025;
+        f.height = 0.055 + Math.min(speed, 4.5) * 0.025;
         f.from.copy(f.pos);
         f.fromYaw = f.yaw;
         f.toYaw = this.home(best, rootPos, yaw, crouch, _lead, f.to);
@@ -134,6 +159,7 @@ export class Footwork {
       dst.yaw = src.yaw;
       dst.lift = src.lift;
       dst.pitch = src.pitch;
+      dst.roll = src.roll;
     }
     pose.bob = this.bob;
   }

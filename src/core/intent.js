@@ -30,12 +30,20 @@ export function createIntent() {
     crouch: 0,
     /** Mouse currently drives the torso instead of the hands. */
     bodyMode: false,
+    /** Held: run (Shift) — fast, costs stamina, no attacks while running. */
+    sprint: false,
+    /** Edge: toggle the soft focus on the foe in front (Tab). */
+    focus: false,
+    /** Body turn this tick in radians, positive = to the right (gamepad stick at the edge). */
+    turn: 0,
   };
 }
 
 export function resetIntentEdges(intent) {
   intent.feint = false;
   intent.thrust = false;
+  intent.focus = false;
+  intent.turn = 0;
   intent.guardDelta.set(0, 0);
   intent.extendDelta = 0;
 }

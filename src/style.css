@@ -42,6 +42,11 @@ body {
   pointer-events: none;
 }
 
+/* H: every HUD element off at once (vitals, panels, pad, callouts, FPS, telemetry). */
+#hud.hud-off > * {
+  display: none !important;
+}
+
 .hidden {
   display: none !important;
 }
@@ -145,14 +150,16 @@ body {
   color: var(--ink-dim);
 }
 
-.hud-help {
-  top: 84px;
-  right: 16px;
-  width: 340px;
-  max-height: calc(100vh - 300px);
-  overflow: hidden;
-  padding: 12px 14px;
+.hud-controls {
+  margin: 20px auto 0;
+  max-width: 640px;
+  padding: 12px 16px;
+  text-align: left;
   font-size: 12px;
+  color: var(--ink-dim);
+  background: rgba(14, 13, 12, 0.55);
+  border: 1px solid var(--panel-edge);
+  border-radius: 10px;
 }
 
 .hud-help-title {
@@ -165,7 +172,7 @@ body {
 
 .hud-help-row {
   display: grid;
-  grid-template-columns: 104px 1fr;
+  grid-template-columns: 150px 1fr;
   gap: 10px;
   padding: 3px 0;
   line-height: 1.35;
@@ -413,15 +420,6 @@ body {
   line-height: 1.35;
 }
 
-.hud-help-modes {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--panel-edge);
-  font-size: 11px;
-  color: var(--ink-dim);
-  line-height: 1.5;
-}
-
 /* ---- Telemetry (debug) ------------------------------------------------------------------ */
 
 .hud-telemetry {
@@ -454,9 +452,10 @@ body {
   color: var(--ink-dim);
 }
 
-@media (max-width: 1100px) {
-  .hud-help {
-    display: none;
+@media (max-height: 760px) {
+  .hud-controls {
+    max-height: 46vh;
+    overflow-y: auto;
   }
 }
 
@@ -471,99 +470,4 @@ body {
     width: auto;
     left: 16px;
   }
-}
-
-/* ---- First-person optics panel ----------------------------------------------------------- */
-
-.hud-optics {
-  top: 84px;
-  right: 16px;
-  width: 330px;
-  padding: 12px 14px 10px;
-  font-size: 12px;
-  pointer-events: auto;
-  z-index: 5;
-}
-
-.hud-optics-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-
-.hud-optics-close {
-  font: inherit;
-  font-size: 18px;
-  line-height: 1;
-  color: var(--ink-dim);
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0 2px;
-}
-
-.hud-optics-presets,
-.hud-optics-camera {
-  display: flex;
-  gap: 6px;
-  margin: 4px 0 8px;
-}
-
-.hud-optics-preset {
-  flex: 1;
-  font: inherit;
-  font-size: 11.5px;
-  color: var(--ink);
-  background: rgba(236, 231, 218, 0.08);
-  border: 1px solid var(--panel-edge);
-  border-radius: 6px;
-  padding: 5px 6px;
-  cursor: pointer;
-}
-
-.hud-optics-preset:hover {
-  background: rgba(236, 231, 218, 0.14);
-}
-
-.hud-optics-preset.active {
-  color: #1a1610;
-  background: var(--gold);
-  border-color: var(--gold);
-}
-
-.hud-optics-row {
-  display: grid;
-  grid-template-columns: 122px 1fr 40px;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 0;
-  color: var(--ink-dim);
-}
-
-.hud-optics-row input[type='range'] {
-  width: 100%;
-  accent-color: var(--gold);
-}
-
-.hud-optics-check {
-  grid-template-columns: 122px auto;
-}
-
-.hud-optics-check input {
-  accent-color: var(--gold);
-  justify-self: start;
-}
-
-.hud-optics-value {
-  text-align: right;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.hud-optics-note {
-  margin-top: 6px;
-  font-size: 10.5px;
-  color: var(--ink-dim);
-  line-height: 1.4;
 }

@@ -7,19 +7,19 @@ import { WarriorRig } from '../warrior/WarriorRig.js';
 /**
  * PvP plumbing for lockstep / rollback play:
  *
- *  - Input frames: one WarriorIntent per fighter per tick, packed into 25 bytes. Analog
+ *  - Input frames: one WarriorIntent per fighter per tick, packed into 27 bytes. Analog
  *    axes are quantised, buttons are exact. Every peer — including the local one — must
  *    simulate the *decoded* intent so all sides integrate identical numbers.
- *  - Snapshots: the complete simulation state of a Match (both fighters' bodies, swords,
- *    springs, footwork, hit volumes, ragdolls, controllers, both AIs including their RNG,
- *    the combat system's binds and swing tracks, round / match flow) as a JSON-safe tree.
+ *  - Snapshots: the complete simulation state of a Match (every fighter's body, sword,
+ *    springs, footwork, hit volumes, ragdoll, controller, every AI including its RNG,
+ *    each fighter pair's binds and swing tracks, the encounter flow) as a JSON-safe tree.
  *    Applying one to any Match makes it continue bit-identically to the original —
  *    for rollback, late join, desync checks and replays.
  */
 
 // ---- Input frames ------------------------------------------------------------------------
 
-export const INPUT_FRAME_BYTES = 25;
+export const INPUT_FRAME_BYTES = 27;
 const AXIS = 32767; // unit-disc axes → int16
 const DELTA = 8192; // per-tick deltas (mouse / wheel, guard units) → int16, range ±4
 const CROUCH = 65535; // 0..1 → uint16
@@ -31,15 +31,17 @@ const FLAG = Object.freeze({
   thrustHeld: 8,
   guardAbsActive: 16,
   bodyMode: 32,
+  sprint: 64,
+  focus: 128,
 });
 
 const finite = (v) => (Number.isFinite(v) ? v : 0);
 const q16 = (v, scale) => Math.max(-32767, Math.min(32767, Math.round(finite(v) * scale)));
 
 /**
- * Pack an intent (plus the tick it belongs to) into a 25-byte little-endian frame:
+ * Pack an intent (plus the tick it belongs to) into a 27-byte little-endian frame:
  *   u32 tick · u8 flags · i16 move.xy · i16 lean.xy · i16 guardAbs.xy · u16 crouch ·
- *   i16 guardDelta.xy · i16 extendDelta
+ *   i16 guardDelta.xy · i16 extendDelta · i16 turn
  */
 export function encodeInputFrame(intent, tick = 0, out = new Uint8Array(INPUT_FRAME_BYTES)) {
   const view = new DataView(out.buffer, out.byteOffset, INPUT_FRAME_BYTES);
@@ -57,6 +59,7 @@ export function encodeInputFrame(intent, tick = 0, out = new Uint8Array(INPUT_FR
   view.setInt16(19, q16(intent.guardDelta.x, DELTA), true);
   view.setInt16(21, q16(intent.guardDelta.y, DELTA), true);
   view.setInt16(23, q16(intent.extendDelta, DELTA), true);
+  view.setInt16(25, q16(intent.turn, DELTA), true);
   return out;
 }
 
@@ -72,6 +75,7 @@ export function decodeInputFrame(bytes, intent = createIntent()) {
   intent.crouch = view.getUint16(17, true) / CROUCH;
   intent.guardDelta.set(view.getInt16(19, true) / DELTA, view.getInt16(21, true) / DELTA);
   intent.extendDelta = view.getInt16(23, true) / DELTA;
+  intent.turn = view.getInt16(25, true) / DELTA;
   return { tick: view.getUint32(0, true), intent };
 }
 
@@ -85,7 +89,8 @@ export function quantizeIntent(intent, out = createIntent()) {
 export const SNAPSHOT_VERSION = 1;
 
 /** Derived, per-frame or presentation-only fields that a snapshot neither needs nor carries. */
-const SKIP_KEYS = new Set(['events', 'samplers', 'boxSamplers', 'view', '_viewJoints']);
+// `_ctx` / `_intents` are the Match's per-tick scratch (rebuilt before use every tick).
+const SKIP_KEYS = new Set(['events', 'samplers', 'boxSamplers', 'view', '_viewJoints', 'terrain', '_ctx', '_intents']);
 
 function skipValue(v) {
   return v !== null && typeof v === 'object' && (v.isObject3D || v instanceof WarriorRig || v instanceof Longsword);
@@ -229,7 +234,7 @@ export function applySnapshot(match, snapshot) {
   match.warriors.forEach((w, i) => restore(w, snapshot.fighters[i], refs));
 
   match.events.length = 0;
-  match.combat.events.length = 0;
+  for (const pair of match.pairs) pair.events.length = 0;
   for (const w of match.warriors) {
     w.events.length = 0;
     w.view.copy(w.curr);

@@ -6,6 +6,8 @@ const MOUSE_GUARD_SENSITIVITY = 0.0032; // guard units per mouse count
 const MOUSE_LEAN_SENSITIVITY = 0.0042;
 const WHEEL_EXTENSION = 0.0011; // extension per wheel pixel (≈0.11 per notch)
 const WHEEL_STANCE = 0.0006;
+const PAD_TURN_RATE = 2.6; // rad/s with the right stick held hard over at the edge
+const KEY_TURN_RATE = 2.2; // rad/s with the arrow keys
 
 const NO_PAD = Object.freeze({ connected: false, active: false, axes: [0, 0, 0, 0], lt: 0, rt: 0, buttons: [], edges: [] });
 const NO_FRAME = Object.freeze({
@@ -37,6 +39,7 @@ export class PlayerIntent {
     this.crouch = 0.12;
     this.stance = 0.12; // persistent stance depth set with Shift + wheel
     this.sensitivity = 1;
+    this.padSprint = false; // L3 latches a run until the stick is let go
   }
 
   sample(dt) {
@@ -56,6 +59,16 @@ export class PlayerIntent {
     }
     it.move.set(mx, my);
     clampToDisc(it.move);
+
+    // --- Running (Shift / L3) and soft focus (Tab / R3) ------------------------------------
+    if (gp.connected) {
+      if (gp.edges[10]) this.padSprint = !this.padSprint;
+      if (it.move.y < 0.4) this.padSprint = false;
+    }
+    it.sprint = key('ShiftLeft') || key('ShiftRight') || (gp.connected && this.padSprint);
+    it.focus = f.keyEdges.has('Tab') || (gp.connected && !!gp.edges[11]);
+    // Arrow keys turn the body directly (the mouse turns it by pushing past the guard's edge).
+    it.turn = ((key('ArrowRight') ? 1 : 0) - (key('ArrowLeft') ? 1 : 0)) * KEY_TURN_RATE * dt;
 
     // --- Hands or torso ---------------------------------------------------------------
     it.bodyMode = key('Space');
@@ -109,6 +122,9 @@ export class PlayerIntent {
     if (usingPad) {
       it.guardAbs.set(deadZone(gp.axes[2], 0.12), -deadZone(gp.axes[3], 0.12));
       clampToDisc(it.guardAbs);
+      // Right stick hard over to the side, at the edge of the guard: turn that way.
+      const x = it.guardAbs.x;
+      if (it.guardAbs.length() > 0.9 && Math.abs(x) > 0.55) it.turn += Math.sign(x) * ((Math.abs(x) - 0.55) / 0.45) * PAD_TURN_RATE * dt;
     }
     if (gp.connected) input.consumePad(gp);
     return it;

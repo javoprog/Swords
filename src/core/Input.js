@@ -10,8 +10,8 @@
 
 // Keys whose browser default (scrolling, find-as-you-type…) must never fire mid-fight.
 const GAME_KEYS = new Set([
-  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyC', 'KeyF', 'KeyR', 'KeyP', 'KeyH',
-  'Space', 'ShiftLeft', 'ShiftRight', 'Backquote', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyC', 'KeyF', 'KeyR', 'KeyP', 'KeyH', 'KeyV', 'KeyK',
+  'Space', 'ShiftLeft', 'ShiftRight', 'Backquote', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 ]);
 
 const GP_BUTTONS = 17;

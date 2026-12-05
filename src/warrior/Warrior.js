@@ -11,6 +11,7 @@ import { Footwork } from './Footwork.js';
 import { Longsword, SWORD_PHYSICS, SWORD_POINTS } from './Longsword.js';
 import { PoseState } from './PoseState.js';
 import { ARM_REACH, WarriorRig } from './WarriorRig.js';
+import { FLAT_TERRAIN, clampToPlayable, terrainSlopeAlong } from '../world/terrain.js';
 
 const UP = new Vector3(0, 1, 0);
 const HAND_REACH = ARM_REACH * 0.985 + 0.03; // includes a little shoulder protraction
@@ -19,16 +20,32 @@ const GROUND_CLEARANCE = 0.025;
 const GROUND_POINTS = [SWORD_POINTS.tip, SWORD_POINTS.pommel, SWORD_POINTS.guardLeft, SWORD_POINTS.guardRight];
 const OUT_OF_RANGE = 3.2; // m between fighters: safe to breathe
 
-const LOCOMOTION = Object.freeze({
+export const LOCOMOTION = Object.freeze({
   forward: 1.7,
   back: 1.25,
   strafe: 1.35,
+  sprint: 4.3, // m/s flat out (Shift), guard carried, no attacks
+  sprintCost: 7.5, // stamina per second while running
+  sprintStart: 18, // stamina needed to break into a run…
+  sprintStop: 5, // …and the level at which the legs give up
   accel: 7.0, // m/s²
+  sprintAccel: 4.5,
   lungeSpeed: 2.4, // m/s burst when attacking while stepping in (one committed step)
   lungeAccel: 18,
   lungeTime: 0.26,
   lungeCost: 4,
 });
+
+/** Body turn per guard unit the hands are pushed past the edge of the guard disc. */
+export const TURN_PER_GUARD = 0.9;
+/** Soft focus: how the body leans its facing toward a focused foe (never a lock). */
+export const FOCUS_PULL = Object.freeze({
+  gain: 3.5, // 1/s: proportional pull on the facing error
+  rate: 1.8, // rad/s: the most it ever turns you
+  yield: 0.25, // share of the pull left while you are turning yourself
+});
+export const BODY_RADIUS = 0.3; // m: footprint against solid scenery
+const HEAD_LOOK_RANGE = 4.5; // m: a free fighter's eyes settle on a foe this close in front
 
 const _desired = new Vector3();
 const _dv = new Vector3();
@@ -53,16 +70,18 @@ const _r = new Vector3();
  * interpolating the last two simulation states.
  */
 export class Warrior {
-  constructor({ name = 'Warrior', accent = 0x8e2a22, position = new Vector3(), yaw = 0 } = {}) {
+  constructor({ name = 'Warrior', accent = 0x8e2a22, position = new Vector3(), yaw = 0, terrain = FLAT_TERRAIN, seed = 1 } = {}) {
     this.name = name;
+    /** The ground under this fighter: { height(x, z), normal(x, z, out), playable }. */
+    this.terrain = terrain;
     this.rig = new WarriorRig({ accent, name });
     this.sword = new Longsword();
     this.body = new SwordBody(SWORD_PHYSICS);
     this.controller = new CombatController();
-    this.footwork = new Footwork();
+    this.footwork = new Footwork(terrain);
     this.hitboxes = new Hitboxes(this.rig);
     this.vitals = new Vitals();
-    this.ragdoll = new Ragdoll();
+    this.ragdoll = new Ragdoll(terrain, seed);
     this.joints = createJoints();
     this.prevJoints = createJoints();
     this._viewJoints = createJoints();
@@ -86,8 +105,13 @@ export class Warrior {
       headPitch: new JointSpring({ frequency: 3.0, damping: 0.9, min: -0.7, max: 0.6 }),
     };
 
+    /** Who this fighter is fighting right now (AI target, or the foe nearest the player). */
     this.opponent = null;
-    this.arenaRadius = 8.2;
+    /** Square up to `opponent` automatically (AI). Off for a free-moving player. */
+    this.autoFace = true;
+    /** Soft focus (Tab): a foe the body turns toward gently, without locking anything. */
+    this.focus = null;
+    this.sprinting = false;
     this.tipSpeed = 0;
     this.peakTipSpeed = 0;
     this.spawn(position, yaw);
@@ -102,9 +126,13 @@ export class Warrior {
     scene.add(this.rig.root, this.sword.object);
   }
 
+  removeFrom(scene) {
+    scene.remove(this.rig.root, this.sword.object);
+  }
+
   spawn(position, yaw) {
     const p = this.curr;
-    p.rootPos.set(position.x, 0, position.z);
+    p.rootPos.set(position.x, this.terrain.height(position.x, position.z), position.z);
     p.yaw = yaw;
     this.yaw.reset(yaw);
     this.velocity.set(0, 0, 0);
@@ -117,6 +145,8 @@ export class Warrior {
     this.down = false;
     this.downTime = 0;
     this.lunge = 0;
+    this.sprinting = false;
+    this.focus = null;
     this._lastSwingId = this.controller.swingId;
     this.events.length = 0;
     this._writePosture(p, 0);
@@ -167,36 +197,80 @@ export class Warrior {
     // ---- Footwork: acceleration-limited, slower while crouched or mid-attack ------------
     const busy = ctl.action === Action.CHAMBER || ctl.action === Action.STRIKE || ctl.action === Action.THRUST;
     const staggered = ctl.action === Action.STAGGER;
+    // Running: Shift + forward, guard carried — it costs stamina and stops for any attack.
+    const canRun =
+      intent.sprint &&
+      intent.move.y > 0.35 &&
+      !busy &&
+      !staggered &&
+      !this.vitals.broken &&
+      this.posture.crouch.value < 0.5 &&
+      this.vitals.stamina > (this.sprinting ? LOCOMOTION.sprintStop : LOCOMOTION.sprintStart);
+    this.sprinting = !!canRun;
+    if (this.sprinting) this.vitals.spend(LOCOMOTION.sprintCost * dt);
     const speedScale = (1 - 0.45 * this.posture.crouch.value) * (busy ? 0.6 : 1) * (staggered ? 0.4 : 1);
-    const fwdSpeed = intent.move.y >= 0 ? LOCOMOTION.forward : LOCOMOTION.back;
+    const fwdSpeed = this.sprinting ? LOCOMOTION.sprint : intent.move.y >= 0 ? LOCOMOTION.forward : LOCOMOTION.back;
     _desired
-      .set(intent.move.x * LOCOMOTION.strafe, 0, -intent.move.y * fwdSpeed)
+      .set(intent.move.x * LOCOMOTION.strafe * (this.sprinting ? 0.6 : 1), 0, -intent.move.y * fwdSpeed)
       .multiplyScalar(speedScale);
-    let accel = LOCOMOTION.accel;
+    let accel = this.sprinting ? LOCOMOTION.sprintAccel : LOCOMOTION.accel;
     if (this.lunge > 0) {
       _desired.z = Math.min(_desired.z, -LOCOMOTION.lungeSpeed * Math.max(0.6, intent.move.y));
       accel = LOCOMOTION.lungeAccel;
     }
     _desired.applyAxisAngle(UP, p.yaw);
+    // Hills: uphill is slow going (a steep bank stops you), downhill a little quicker.
+    const want = Math.hypot(_desired.x, _desired.z);
+    if (want > 1e-4) {
+      const g = terrainSlopeAlong(this.terrain, p.rootPos.x, p.rootPos.z, _desired.x / want, _desired.z / want);
+      _desired.multiplyScalar(g > 0 ? clamp(1 - 1.15 * g, 0.15, 1) : 1 + Math.min(0.12, -g * 0.3));
+    }
     _prevVel.copy(this.velocity);
     _dv.subVectors(_desired, this.velocity);
     const maxDv = accel * dt;
     if (_dv.length() > maxDv) _dv.setLength(maxDv);
     this.velocity.add(_dv);
     p.rootPos.addScaledVector(this.velocity, dt);
-    this._keepInArena(p);
+    this._keepInBounds(p);
+    p.rootPos.y = this.terrain.height(p.rootPos.x, p.rootPos.z);
 
-    // ---- Facing: always square up to the opponent, through a spring --------------------
-    if (this.opponent) {
-      const o = this.opponent.curr.rootPos;
-      const dx = o.x - p.rootPos.x;
-      const dz = o.z - p.rootPos.z;
-      if (dx * dx + dz * dz > 1e-6) {
-        const desiredYaw = Math.atan2(-dx, -dz);
-        this.yaw.target = this.yaw.value + wrapAngle(desiredYaw - this.yaw.value);
+    // ---- Facing ------------------------------------------------------------------------
+    // AI squares up to its opponent through a spring. A free fighter turns by pushing the
+    // hands past the edge of the guard (or with the stick / arrow keys); a soft focus adds a
+    // gentle, rate-limited pull toward the focused foe that any deliberate turn overrides —
+    // it never locks the turn.
+    const turn = -(ctl.turnOverflow * TURN_PER_GUARD + (intent.turn || 0));
+    if (this.autoFace) {
+      const face = this.opponent;
+      if (face && !face.down) {
+        const o = face.curr.rootPos;
+        const dx = o.x - p.rootPos.x;
+        const dz = o.z - p.rootPos.z;
+        if (dx * dx + dz * dz > 1e-6) {
+          const desiredYaw = Math.atan2(-dx, -dz);
+          this.yaw.target = this.yaw.value + wrapAngle(desiredYaw - this.yaw.value);
+        }
       }
+      this.yaw.value += turn;
+      p.yaw = this.yaw.step(dt);
+    } else {
+      let pull = 0;
+      const f = this.focus;
+      if (f && !f.down) {
+        const o = f.curr.rootPos;
+        const dx = o.x - p.rootPos.x;
+        const dz = o.z - p.rootPos.z;
+        if (dx * dx + dz * dz > 1e-6) {
+          const err = wrapAngle(Math.atan2(-dx, -dz) - this.yaw.value);
+          pull = clamp(err * FOCUS_PULL.gain, -FOCUS_PULL.rate, FOCUS_PULL.rate) * dt;
+          if (turn !== 0) pull *= FOCUS_PULL.yield;
+        }
+      }
+      this.yaw.value += turn + pull;
+      this.yaw.target = this.yaw.value;
+      this.yaw.velocity = 0;
+      p.yaw = this.yaw.value;
     }
-    p.yaw = this.yaw.step(dt);
 
     // ---- Posture: every degree of freedom is a spring-damped joint ---------------------
     _accel.subVectors(this.velocity, _prevVel).multiplyScalar(1 / dt);
@@ -246,11 +320,13 @@ export class Warrior {
 
     // ---- Full pose (IK) for exact hit volumes; breath --------------------------------
     this._poseForSimulation(false);
-    const distance = this.opponent ? this.distanceTo(this.opponent) : Infinity;
-    this.vitals.update(dt, {
-      idle: (ctl.action === Action.GUARD || ctl.action === Action.RECOVER) && this.velocity.length() < 0.6,
-      outOfRange: distance > OUT_OF_RANGE,
-    });
+    const distance = this.opponent && !this.opponent.down ? this.distanceTo(this.opponent) : Infinity;
+    if (!this.sprinting) {
+      this.vitals.update(dt, {
+        idle: (ctl.action === Action.GUARD || ctl.action === Action.RECOVER) && this.velocity.length() < 0.6,
+        outOfRange: distance > OUT_OF_RANGE,
+      });
+    } else if (this.vitals.broken) this.vitals.update(dt);
 
     body.pointVelocity(SWORD_POINTS.tip, _tipVel);
     this.tipSpeed = _tipVel.length();
@@ -372,19 +448,15 @@ export class Warrior {
     if (reset) for (let i = 0; i < this.joints.length; i++) this.prevJoints[i].copy(this.joints[i]);
   }
 
-  _keepInArena(p) {
-    const r = Math.hypot(p.rootPos.x, p.rootPos.z);
-    if (r <= this.arenaRadius) return;
-    const k = this.arenaRadius / r;
-    p.rootPos.x *= k;
-    p.rootPos.z *= k;
-    const nx = p.rootPos.x / this.arenaRadius;
-    const nz = p.rootPos.z / this.arenaRadius;
-    const vn = this.velocity.x * nx + this.velocity.z * nz;
-    if (vn > 0) {
-      this.velocity.x -= vn * nx;
-      this.velocity.z -= vn * nz;
-    }
+  /** Stay inside the valley (the steep rim is a wall) and out of ruins, rocks and trees. */
+  _keepInBounds(p) {
+    this.terrain.collide?.(p.rootPos, BODY_RADIUS, this.velocity);
+    const limit = this.terrain.playable;
+    const x = p.rootPos.x;
+    const z = p.rootPos.z;
+    if (!clampToPlayable(p.rootPos, limit)) return;
+    if (p.rootPos.x !== x) this.velocity.x = 0;
+    if (p.rootPos.z !== z) this.velocity.z = 0;
   }
 
   _writePosture(p, time) {
@@ -401,16 +473,40 @@ export class Warrior {
     p.breath = Math.sin(time * (1.7 + tired * 1.6)) * (0.012 + this.body.effort * 0.01 + tired * 0.012);
   }
 
-  /** Eyes on the opponent's head. */
+  /**
+   * Eyes on the foe being fought (AI) or focused (player). A free player looks where the
+   * body faces — only the gaze's height settles on a foe close in front, or follows the
+   * slope of the ground ahead — so the view is never dragged around.
+   */
   _aimHead(p) {
-    if (!this.opponent) return;
-    const o = this.opponent.anchor;
-    const dx = o.x - this.anchor.x;
-    const dz = o.z - this.anchor.z;
-    const dy = o.y - this.anchor.y;
-    const yawTo = Math.atan2(-dx, -dz);
-    this.posture.headYaw.target = wrapAngle(yawTo - p.yaw);
-    this.posture.headPitch.target = Math.atan2(dy, Math.hypot(dx, dz)) - p.leanFwd * 0.2;
+    const P = this.posture;
+    const look = this.autoFace ? this.opponent : this.focus;
+    if (look && !look.down) {
+      const o = look.anchor;
+      const dx = o.x - this.anchor.x;
+      const dz = o.z - this.anchor.z;
+      const dy = o.y - this.anchor.y;
+      const yawTo = Math.atan2(-dx, -dz);
+      P.headYaw.target = wrapAngle(yawTo - p.yaw);
+      P.headPitch.target = Math.atan2(dy, Math.hypot(dx, dz)) - p.leanFwd * 0.2;
+      return;
+    }
+    P.headYaw.target = 0;
+    const fx = -Math.sin(p.yaw);
+    const fz = -Math.cos(p.yaw);
+    const near = this.opponent;
+    if (near && !near.down) {
+      const o = near.anchor;
+      const dx = o.x - this.anchor.x;
+      const dz = o.z - this.anchor.z;
+      const d = Math.hypot(dx, dz);
+      if (d < HEAD_LOOK_RANGE && dx * fx + dz * fz > d * 0.8) {
+        P.headPitch.target = Math.atan2(o.y - this.anchor.y, d) - p.leanFwd * 0.2;
+        return;
+      }
+    }
+    const g = terrainSlopeAlong(this.terrain, p.rootPos.x + fx * 2.5, p.rootPos.z + fz * 2.5, fx, fz);
+    P.headPitch.target = clamp(g * 0.6, -0.35, 0.35) - p.leanFwd * 0.2;
   }
 
   /**
@@ -430,7 +526,8 @@ export class Warrior {
 
       for (const point of GROUND_POINTS) {
         body.pointWorld(point, _grip);
-        if (_grip.y < GROUND_CLEARANCE) body.applyCorrection(_delta.set(0, GROUND_CLEARANCE - _grip.y, 0));
+        const floor = this.terrain.height(_grip.x, _grip.z) + GROUND_CLEARANCE;
+        if (_grip.y < floor) body.applyCorrection(_delta.set(0, floor - _grip.y, 0));
       }
 
       // Your own blade does not pass through your own body.

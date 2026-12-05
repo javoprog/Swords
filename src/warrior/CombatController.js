@@ -238,6 +238,12 @@ export function thrustPose(guard, out) {
   return out;
 }
 
+/** The part of v.x that lies outside the unit disc (what clampToDisc is about to cut off). */
+function overflowX(v) {
+  const len = Math.hypot(v.x, v.y);
+  return len > 1 ? v.x * (1 - 1 / len) : 0;
+}
+
 export class CombatController {
   constructor() {
     this.target = createSwordPose();
@@ -284,6 +290,8 @@ export class CombatController {
     this.strength = 1;
     this.deflected = false;
     this._spent = 0;
+    /** Horizontal hand motion pushed past the edge of the guard disc this tick (turns the body). */
+    this.turnOverflow = 0;
     guardPose(this.guard, this.extension, this.target);
     copyPose(this.from, this.target);
     copyPose(this.actual, this.target);
@@ -343,6 +351,7 @@ export class CombatController {
 
   update(dt, intent) {
     this.stateTime += dt;
+    this.turnOverflow = 0;
     const attackPressed = intent.attack && !this.prevAttack && !this.exhausted;
     this.prevAttack = intent.attack;
     const thrust = intent.thrust && !this.exhausted;
@@ -409,7 +418,10 @@ export class CombatController {
 
   _applyGuardInput(dt, intent) {
     if (intent.guardAbsActive) this.guard.lerp(intent.guardAbs, damp(12, dt));
-    else this.guard.add(intent.guardDelta);
+    else {
+      this.guard.add(intent.guardDelta);
+      this.turnOverflow = overflowX(this.guard);
+    }
     clampToDisc(this.guard);
     this.extension = clamp(this.extension + intent.extendDelta, 0, 1);
   }
@@ -419,6 +431,7 @@ export class CombatController {
       if (intent.guardAbs.length() > 0.35) this.chamberVec.copy(intent.guardAbs);
     } else {
       this.chamberVec.addScaledVector(intent.guardDelta, 1.3);
+      this.turnOverflow = overflowX(this.chamberVec) / 1.3;
       clampToDisc(this.chamberVec);
     }
     if (this.chamberVec.length() < 0.15) return;

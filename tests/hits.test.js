@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Quaternion, Vector3 } from 'three';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { Match, PHASE } from '../src/game/Match.js';
+import { OUTCOME, PHASE, RESTART_DELAY } from '../src/game/Match.js';
+import { duel } from './helpers.js';
 import { quatFromYX } from '../src/ik/TwoBoneIK.js';
 import { Action } from '../src/warrior/CombatController.js';
 import { SWORD, SWORD_POINTS } from '../src/warrior/Longsword.js';
@@ -54,7 +55,7 @@ function sweepThrough(body, target, speed, edgeFirst = true) {
 }
 
 test('a blade swept through the head registers one head hit — once per swing', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   settle(m);
   const att = m.partner;
   const def = m.player;
@@ -90,7 +91,7 @@ test('a blade swept through the head registers one head hit — once per swing',
 });
 
 test('a full-speed edge cut to the head is lethal; the flat only bruises', () => {
-  const edge = new Match({ mode: 'passive' });
+  const edge = duel({ mode: 'passive' });
   settle(edge);
   beginSwing(edge.partner);
   sweepThrough(edge.partner.body, centre(edge.player.hitboxes.boxes[0]), 21, true);
@@ -98,7 +99,7 @@ test('a full-speed edge cut to the head is lethal; the flat only bruises', () =>
   const cut = edge.combat.events.find((e) => e.type === 'hit');
   assert.ok(cut.lethal && edge.player.down, 'head taken off');
 
-  const flat = new Match({ mode: 'passive' });
+  const flat = duel({ mode: 'passive' });
   settle(flat);
   beginSwing(flat.partner);
   sweepThrough(flat.partner.body, centre(flat.player.hitboxes.boxes[0]), 21, false);
@@ -110,7 +111,7 @@ test('a full-speed edge cut to the head is lethal; the flat only bruises', () =>
 });
 
 test('a fighter is never hit by their own blade, and inactive blades do not wound', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   settle(m);
   const att = m.partner;
   // Own head: the combat system only ever tests the opponent's capsules.
@@ -128,7 +129,7 @@ test('a fighter is never hit by their own blade, and inactive blades do not woun
 });
 
 test('blade on blade at 25 m/s: caught, pushed apart, never passed through', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   settle(m);
   const A = m.player.body;
   const B = m.partner.body;
@@ -170,7 +171,7 @@ function scriptedPlayer(m, { crouch = 0.12, lean = [0, 0] } = {}) {
 }
 
 function runAgainst(mode, playerSetup, seconds, seed = 21) {
-  const m = new Match({ seed, mode });
+  const m = duel({ seed, mode });
   const sample = scriptedPlayer(m, playerSetup);
   const hits = [];
   const misses = [];
@@ -211,7 +212,7 @@ test('evasion: leaning back voids lunging thrusts; standing still is run through
 });
 
 test('parries: the defending partner meets cuts with steel, strong against weak', () => {
-  const m = new Match({ seed: 11, mode: 'defend' });
+  const m = duel({ seed: 11, mode: 'defend' });
   const it = createIntent();
   it.crouch = 0.12;
   let phase = 'approach';
@@ -266,16 +267,16 @@ test('parries: the defending partner meets cuts with steel, strong against weak'
   assert.ok(m.player.vitals.stamina < 60);
 });
 
-test('a lethal blow drops the fighter into a ragdoll, then the round resets cleanly', () => {
-  const m = new Match({ mode: 'passive' });
+test('a lethal blow drops the fighter into a ragdoll, then the encounter restarts cleanly', () => {
+  const m = duel({ mode: 'passive' });
   settle(m);
   const victim = m.partner;
   const head = centre(victim.hitboxes.boxes[0]);
   victim.receiveHit({ point: head, direction: new Vector3(1, 0, 0), speed: 20, damage: 110, zone: 'head', lethal: true });
   assert.ok(victim.down);
   m.tick(DT);
-  assert.equal(m.phase, PHASE.ROUND_OVER);
-  assert.deepEqual(m.score, [1, 0]);
+  assert.equal(m.phase, PHASE.OVER);
+  assert.equal(m.outcome, OUTCOME.VICTORY);
 
   // The ragdoll falls and settles above the ground with its bones intact.
   for (let i = 0; i < 2.0 / DT; i++) m.tick(DT);
@@ -286,9 +287,9 @@ test('a lethal blow drops the fighter into a ragdoll, then the round resets clea
   assert.ok(Math.abs(shin - 0.43) < 0.03, `shin length kept (${shin.toFixed(3)})`);
   assert.ok(r.sword.pos[1].y >= 0.011 && r.sword.pos[0].distanceTo(r.sword.pos[1]) > 1.0, 'sword dropped, intact');
 
-  for (let i = 0; i < 1.2 / DT; i++) m.tick(DT);
+  for (let i = 0; i < (RESTART_DELAY - 2.0 + 0.1) / DT; i++) m.tick(DT);
   assert.equal(m.phase, PHASE.FIGHT);
-  assert.equal(m.roundNumber, 2);
+  assert.equal(m.encounter, 2);
   for (const w of m.warriors) {
     assert.ok(!w.down);
     assert.equal(w.vitals.health, 100);
@@ -296,7 +297,7 @@ test('a lethal blow drops the fighter into a ragdoll, then the round resets clea
 });
 
 test('stamina: wild swings drain it until posture breaks; rest restores it', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   settle(m);
   const p = m.player;
   const it = createIntent();
@@ -336,7 +337,7 @@ test('stamina: wild swings drain it until posture breaks; rest restores it', () 
 
 test('the simulation is deterministic: same seed and inputs → identical state', () => {
   const run = () => {
-    const m = new Match({ seed: 99, mode: 'full' });
+    const m = duel({ seed: 99, mode: 'full' });
     const it = createIntent();
     it.crouch = 0.12;
     for (let i = 0; i < 12 / DT; i++) {
@@ -356,13 +357,13 @@ test('the simulation is deterministic: same seed and inputs → identical state'
       w.controller.action,
       w.controller.swingId,
     ];
-    return JSON.stringify([m.tickCount, m.score, m.roundNumber, s(m.player), s(m.partner)]);
+    return JSON.stringify([m.tickCount, m.encounter, m.outcome, s(m.player), s(m.partner)]);
   };
   assert.equal(run(), run());
 });
 
 test('a match in full sparring stays numerically sound for two minutes', () => {
-  const m = new Match({ seed: 4, mode: 'full' });
+  const m = duel({ seed: 4, mode: 'full' });
   const it = createIntent();
   it.crouch = 0.12;
   const g = new Vector3();
@@ -378,5 +379,5 @@ test('a match in full sparring stays numerically sound for two minutes', () => {
       assert.ok(g.y > 0, 'steel above the sand');
     }
   }
-  for (const type of ['hit', 'ko', 'round']) assert.ok(counts[type] > 0, `no ${type} in two minutes`);
+  for (const type of ['hit', 'down', 'over', 'fight']) assert.ok(counts[type] > 0, `no ${type} in two minutes`);
 });

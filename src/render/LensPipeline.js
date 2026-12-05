@@ -457,6 +457,12 @@ export class LensPipeline {
     this.excluded.add(object);
   }
 
+  /** Undo exclude() (an object leaving the scene). */
+  include(object) {
+    this.excluded.delete(object);
+    this._prevWorld.delete(object);
+  }
+
   /**
    * lens: true applies the first-person optics (distortion, aberration, grain); inspection
    * views pass false and get motion blur, exposure and grading through a clean lens.

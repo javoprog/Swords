@@ -14,7 +14,7 @@ const SCALARS = [
 ];
 
 function createFoot() {
-  return { pos: new Vector3(), yaw: 0, lift: 0, pitch: 0 };
+  return { pos: new Vector3(), yaw: 0, lift: 0, pitch: 0, roll: 0 };
 }
 
 /**
@@ -43,6 +43,7 @@ export class PoseState {
       a.yaw = b.yaw;
       a.lift = b.lift;
       a.pitch = b.pitch;
+      a.roll = b.roll;
     }
     this.swordPos.copy(src.swordPos);
     this.swordQuat.copy(src.swordQuat);
@@ -62,6 +63,7 @@ export class PoseState {
       o.yaw = lerpAngle(fa.yaw, fb.yaw, t);
       o.lift = lerp(fa.lift, fb.lift, t);
       o.pitch = lerp(fa.pitch, fb.pitch, t);
+      o.roll = lerp(fa.roll, fb.roll, t);
     }
     this.swordPos.lerpVectors(a.swordPos, b.swordPos, t);
     this.swordQuat.slerpQuaternions(a.swordQuat, b.swordQuat, t);

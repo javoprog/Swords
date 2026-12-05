@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Vector3 } from 'three';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { Match } from '../src/game/Match.js';
+import { duel } from './helpers.js';
 import { closestSegmentSegment, createClosest } from '../src/physics/collision.js';
 import { SWORD } from '../src/warrior/Longsword.js';
 
@@ -12,7 +12,7 @@ const dist = (p, a, b) => Math.sqrt(closestSegmentSegment(p, p, a, b, cp));
 
 /** Two minutes-equivalent of sparring with crouches, leans, footwork and swings. */
 function* sparring(seconds, seed = 4) {
-  const m = new Match({ seed, mode: 'full' });
+  const m = duel({ seed, mode: 'full' });
   const it = createIntent();
   for (let i = 0; i < seconds / DT; i++) {
     resetIntentEdges(it);
@@ -29,7 +29,7 @@ function* sparring(seconds, seed = 4) {
 }
 
 test('warriors stay low-poly: triangle and draw-call budget', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   const tris = m.player.rig.triangleCount();
   let meshes = 0;
   m.player.rig.root.traverse((o) => {

@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { FirstPersonRig, renderFov } from '../src/camera/FirstPersonRig.js';
-import { CAMERA_MODES } from '../src/game/cameraModes.js';
+import { CAMERA_MODES, nextCameraMode } from '../src/game/cameraModes.js';
 import { JOINT } from '../src/physics/Ragdoll.js';
 import { barrelEdgeScale } from '../src/render/opticsMath.js';
 import { SWORD } from '../src/warrior/Longsword.js';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { Match } from '../src/game/Match.js';
+import { duel } from './helpers.js';
 import { createRng } from '../src/math/util.js';
 import { LensSettings, PRESETS } from '../src/render/LensSettings.js';
 
@@ -15,7 +15,7 @@ const DT = 1 / 120;
 const ASPECT = 16 / 9;
 
 function setup({ shake = 1 } = {}) {
-  const match = new Match({ mode: 'passive' });
+  const match = duel({ mode: 'passive' });
   const settings = new LensSettings({ persist: false });
   settings.shake = shake;
   const camera = new PerspectiveCamera(70, ASPECT, 0.03, 400);
@@ -158,11 +158,33 @@ test('a downed fighter takes the lens with them', () => {
   assert.ok(p.down);
   assert.ok(ctx.camera.position.y < 0.7, `lens at ${ctx.camera.position.y.toFixed(2)} m`);
   assert.ok(finite(ctx.camera.position));
+  // Lying there, the eyes are above the grass and look across it — never a screen of dirt.
+  assert.ok(ctx.camera.position.y > 0.08, `lens above the ground (${ctx.camera.position.y.toFixed(3)} m)`);
+  const gaze = new Vector3(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
+  assert.ok(gaze.y > -0.5, `gaze ${((Math.asin(gaze.y) * 180) / Math.PI).toFixed(0)}° from the horizon`);
+});
+
+test('face down on a hillside, the downed lens lifts its gaze and stays out of the slope', () => {
+  const slope = (x, z) => 0.3 * x + 0.1 * z;
+  const rig = new FirstPersonRig(new PerspectiveCamera(70, ASPECT, 0.03, 400), new LensSettings({ persist: false }), { ground: slope });
+  // A ragdoll lying face down along +z, head sunk into the hill.
+  const joints = Array.from({ length: 32 }, () => new Vector3());
+  joints[JOINT.HEAD].set(0, slope(0, 0) - 0.05, 0);
+  joints[JOINT.CHEST].set(0, slope(0, 0) - 0.1, -0.4);
+  joints[JOINT.SHOULDER_L].set(0.2, -0.08, -0.35);
+  joints[JOINT.SHOULDER_R].set(-0.2, -0.08, -0.35);
+  const fallen = { down: true, _viewJoints: joints, vitals: { stamina: 100 }, posture: {}, controller: {} };
+  for (let i = 0; i < 60; i++) rig.update(1 / 60, fallen, ASPECT);
+  const cam = rig.camera;
+  assert.ok(cam.position.y > slope(cam.position.x, cam.position.z) + 0.08, 'above the slope');
+  const gaze = new Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+  assert.ok(gaze.y > -0.42, `looking across the grass, not into it (${gaze.y.toFixed(2)})`);
+  assert.ok(gaze.z > 0.5, 'still looking the way the head lies');
 });
 
 test('rendering never touches the simulation: any frame rate, identical 120 Hz results', () => {
   const run = (withCamera) => {
-    const match = new Match({ seed: 77, mode: 'full' });
+    const match = duel({ seed: 77, mode: 'full' });
     const settings = new LensSettings({ persist: false });
     const rig = new FirstPersonRig(new PerspectiveCamera(70, ASPECT, 0.03, 400), settings);
     Object.assign(settings, PRESETS.raw);
@@ -184,7 +206,7 @@ test('rendering never touches the simulation: any frame rate, identical 120 Hz r
       match.events.length = 0;
     }
     const s = (w) => [...w.curr.rootPos.toArray(), ...w.body.position.toArray(), ...w.body.quaternion.toArray(), w.vitals.health];
-    return JSON.stringify([match.tickCount, match.score, s(match.player), s(match.partner)]);
+    return JSON.stringify([match.tickCount, match.encounter, s(match.player), s(match.partner)]);
   };
   assert.equal(run(true), run(false));
 });
@@ -238,8 +260,20 @@ test('render FOV compensates barrel distortion so the requested FOV holds', () =
 test('first-person is the default camera, named consistently', () => {
   assert.equal(CAMERA_MODES[0].id, 'firstPerson');
   assert.equal(CAMERA_MODES[0].label, 'First-person');
+  assert.equal(CAMERA_MODES[1].label, 'Over-the-shoulder');
+});
+
+test('V cycles exactly two cameras: first-person ↔ over-the-shoulder (no free orbit)', () => {
   assert.deepEqual(
     CAMERA_MODES.map((m) => m.id),
-    ['firstPerson', 'shoulder', 'orbit'],
+    ['firstPerson', 'shoulder'],
   );
+  let id = CAMERA_MODES[0].id;
+  const seen = [];
+  for (let i = 0; i < 6; i++) {
+    id = nextCameraMode(id).id;
+    seen.push(id);
+  }
+  assert.deepEqual(seen, ['shoulder', 'firstPerson', 'shoulder', 'firstPerson', 'shoulder', 'firstPerson']);
+  assert.equal(nextCameraMode('orbit').id, 'firstPerson', 'a stale mode falls back to the head');
 });

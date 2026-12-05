@@ -1,6 +1,7 @@
 /**
- * Live-tunable look of the first-person camera: optics, motion blur and camera physics. Values persist
- * per browser (localStorage) so a dialled-in balance survives reloads.
+ * The look of the first-person camera: optics, motion blur and camera physics. The game
+ * runs one fixed, clean set of values (no settings panel, nothing persisted); the other
+ * presets remain for tests and tuning.
  */
 
 export const SETTINGS_SPEC = Object.freeze([
@@ -16,6 +17,22 @@ export const SETTINGS_SPEC = Object.freeze([
 ]);
 
 export const PRESETS = Object.freeze({
+  /**
+   * The game's vision: a wide, undistorted view that holds steady under footwork, with
+   * just enough blur that a blade streaks and just enough lens that it feels worn.
+   */
+  clean: Object.freeze({
+    motionBlur: 0.5,
+    cameraBlur: 0.12,
+    shake: 0.35,
+    distortion: 0.04,
+    fov: 100,
+    chromatic: 0.2,
+    grain: 0.25,
+    vignette: 0.4,
+    exposureComp: 0.1,
+    autoExposure: true,
+  }),
   /** Raw first-person: the full lens, the full shutter, the full body. */
   raw: Object.freeze({
     motionBlur: 1.0,
@@ -44,16 +61,13 @@ export const PRESETS = Object.freeze({
   }),
 });
 
-const STORAGE_KEY = 'swords.lens.v1';
-const LEGACY_KEYS = ['swords.bodycam.v1'];
+export const DEFAULT_PRESET = 'clean';
 
 export class LensSettings {
-  constructor({ persist = true } = {}) {
-    this.persist = persist && typeof window !== 'undefined';
+  constructor() {
     this.listeners = [];
-    this.preset = 'raw';
-    Object.assign(this, PRESETS.raw);
-    this._load();
+    this.preset = DEFAULT_PRESET;
+    Object.assign(this, PRESETS[DEFAULT_PRESET]);
   }
 
   values() {
@@ -84,37 +98,6 @@ export class LensSettings {
   }
 
   _changed() {
-    this._save();
     for (const fn of this.listeners) fn(this);
-  }
-
-  _load() {
-    if (!this.persist) return;
-    try {
-      // Settings saved under the old "bodycam" key carry over once.
-      let raw = window.localStorage.getItem(STORAGE_KEY);
-      for (const key of LEGACY_KEYS) {
-        if (raw) break;
-        raw = window.localStorage.getItem(key);
-      }
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      for (const { key, min, max } of SETTINGS_SPEC) {
-        if (typeof data[key] === 'number' && Number.isFinite(data[key])) this[key] = Math.min(max, Math.max(min, data[key]));
-      }
-      if (typeof data.autoExposure === 'boolean') this.autoExposure = data.autoExposure;
-      if (typeof data.preset === 'string') this.preset = data.preset;
-    } catch {
-      // Storage blocked or corrupt: fall back to the defaults.
-    }
-  }
-
-  _save() {
-    if (!this.persist) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...this.values(), preset: this.preset }));
-    } catch {
-      // Storage unavailable (private mode): settings simply don't persist.
-    }
   }
 }

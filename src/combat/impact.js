@@ -33,6 +33,7 @@ export const ZONES = Object.freeze({
  */
 export function contactArm(kind, s) {
   if (kind === 'guard') return Math.hypot(SWORD.guardY, (s - 0.5) * SWORD.guardWidth);
+  if (kind === 'hilt') return 0.04 + 0.08 * clamp(s, 0, 1); // between the hands: all strength
   return lerp(SWORD.bladeStart, SWORD.tipY, clamp(s, 0, 1));
 }
 

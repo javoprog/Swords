@@ -337,7 +337,7 @@ export class WarriorRig {
     const ls = p.leanSide;
     const tw = p.twist;
 
-    this.root.position.set(p.rootPos.x, 0, p.rootPos.z);
+    this.root.position.copy(p.rootPos);
     this.root.rotation.set(0, p.yaw, 0);
 
     // Hips counter a side lean (like a real body keeping balance) and carry the weight shift.
@@ -353,9 +353,35 @@ export class WarriorRig {
     for (const arm of this.arms) arm.upper.position.copy(arm.rest);
 
     this.root.updateMatrixWorld(true);
+    this._seatPelvis(p);
   }
 
-  /** Highest pelvis origin for which both legs can still reach their (planted) feet. */
+  /**
+   * Exact reach check with the pelvis as posed (its lean and twist move the hip joints):
+   * if a leg still can't reach its foot — steep ground, a long downhill step — sink the
+   * hips the rest of the way, so no foot ever floats above the slope.
+   */
+  _seatPelvis(p) {
+    const reach = LEG_REACH * 0.995;
+    let drop = 0;
+    for (let i = 0; i < 2; i++) {
+      const foot = p.feet[i];
+      const hip = this.legs[i].thigh.getWorldPosition(_v0);
+      const dx = foot.pos.x - hip.x;
+      const dz = foot.pos.z - hip.z;
+      const vertical = Math.sqrt(Math.max(0, reach * reach - dx * dx - dz * dz));
+      drop = Math.max(drop, hip.y - (foot.pos.y + BODY.ankleY + foot.lift + vertical));
+    }
+    if (drop > 1e-9) {
+      this.pelvis.position.y -= Math.min(drop, 0.35);
+      this.root.updateMatrixWorld(true);
+    }
+  }
+
+  /**
+   * Highest pelvis origin (relative to the root) for which both legs can still reach their
+   * planted feet — on a slope the downhill leg sets it, so the hips sink to stand across it.
+   */
   _maxPelvisHeight(p, px, pz) {
     const c = Math.cos(p.yaw);
     const s = Math.sin(p.yaw);
@@ -370,7 +396,7 @@ export class WarriorRig {
       const hx = px + (i === 0 ? -1 : 1) * BODY.hipX;
       const h2 = (lx - hx) ** 2 + (lz - pz) ** 2;
       const vertical = Math.sqrt(Math.max(0, reach * reach - h2));
-      maxY = Math.min(maxY, BODY.ankleY + foot.lift + vertical - BODY.hipY);
+      maxY = Math.min(maxY, foot.pos.y - p.rootPos.y + BODY.ankleY + foot.lift + vertical - BODY.hipY);
     }
     return Math.max(maxY, 0.45);
   }
@@ -409,7 +435,7 @@ export class WarriorRig {
 
   _applyLeg(leg, foot) {
     const hip = leg.thigh.getWorldPosition(_v0);
-    const ankle = _v1.set(foot.pos.x, BODY.ankleY + foot.lift, foot.pos.z);
+    const ankle = _v1.set(foot.pos.x, foot.pos.y + BODY.ankleY + foot.lift, foot.pos.z);
     // Knee points the way the toes point.
     _pole.addVectors(hip, ankle).multiplyScalar(0.5);
     _pole.x -= Math.sin(foot.yaw) * 0.6;
@@ -421,7 +447,7 @@ export class WarriorRig {
     quatFromYZ(_axis.subVectors(_ik.end, _ik.mid), _ik.bendNormal, _q);
     setWorldQuaternion(leg.shin, _q);
 
-    _euler.set(foot.pitch, foot.yaw, 0, 'YXZ');
+    _euler.set(foot.pitch, foot.yaw, foot.roll ?? 0, 'YXZ');
     _q.setFromEuler(_euler);
     setWorldQuaternion(leg.foot, _q);
   }

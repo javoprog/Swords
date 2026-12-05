@@ -19,11 +19,24 @@ import {
 
 const BLADE = { kind: 'blade', a: new Vector3(0, SWORD.bladeStart, 0), b: SWORD_POINTS.tip, r: BLADE_RADIUS };
 const GUARD = { kind: 'guard', a: SWORD_POINTS.guardLeft, b: SWORD_POINTS.guardRight, r: GUARD_RADIUS };
+/** Grip and pommel: at close quarters a blade can just as well run into the other's hilt. */
+const HILT = { kind: 'hilt', a: SWORD_POINTS.pommel, b: new Vector3(0, SWORD.guardY, 0), r: 0.022 };
 const SEGMENT_PAIRS = [
   [BLADE, BLADE],
   [BLADE, GUARD],
   [GUARD, BLADE],
+  [BLADE, HILT],
+  [HILT, BLADE],
+  [GUARD, GUARD],
 ];
+/** Steel that must never rest inside the other fighter's body. */
+const SOLID_SEGMENTS = [BLADE, GUARD, HILT];
+/** Root distance beyond which two fighters' steel and bodies cannot meet this tick. */
+export const BROADPHASE = 3.8;
+const CLEARANCE = 0.006; // m of air kept between steel and a body it is pushed out of
+const PUSHBACK = 9; // m/s of body push per metre of penetration (capped)
+const STATIC_PASSES = 4; // Gauss–Seidel passes of the end-of-tick steel-out-of-body resolution
+const TRUNK_ZONES = new Set(['head', 'neck', 'torso', 'abdomen', 'pelvis']);
 
 export const CONTACT = Object.freeze({
   clashSpeed: 3.5, // m/s approach that counts as a clash rather than a touch
@@ -117,8 +130,13 @@ function newSwingTrack() {
  *     reports how close it came and how it was avoided.
  */
 export class CombatSystem {
-  constructor(a, b) {
+  /**
+   * a, b: the two fighters of this pair. bodyHits: false for allies — their steel still
+   * collides (a pack can't swing through each other's blades) but they don't wound.
+   */
+  constructor(a, b, { bodyHits = true } = {}) {
     this.fighters = [a, b];
+    this.bodyHits = bodyHits;
     this.events = [];
     this.hitstop = 0; // ticks of hitstop requested by this tick's impacts
     this._sweep = createSweep();
@@ -126,7 +144,7 @@ export class CombatSystem {
     this._bodySweep = createSweep();
     this._bodyBest = createSweep();
     this.samplers = new Map(
-      [a, b].map((f) => [f, { blade: sampler(f.body, BLADE), guard: sampler(f.body, GUARD) }]),
+      [a, b].map((f) => [f, { blade: sampler(f.body, BLADE), guard: sampler(f.body, GUARD), hilt: sampler(f.body, HILT) }]),
     );
     this.boxSamplers = new Map([a, b].map((f) => [f, f.hitboxes.boxes.map(boxSampler)]));
     this.reset();
@@ -147,12 +165,25 @@ export class CombatSystem {
     return h;
   }
 
+  /** Whether the two can reach each other at all this tick (cheap broadphase). */
+  get near() {
+    const [a, b] = this.fighters;
+    return a.distanceTo(b) < BROADPHASE;
+  }
+
   step(dt) {
     const [a, b] = this.fighters;
-    if (a.armed && b.armed) this._blades(a, b, dt);
+    const near = this.near;
+    if (near && a.armed && b.armed) this._blades(a, b, dt);
     else this._updateBind(false, null, dt);
-    this._bodyHits(a, b);
-    this._bodyHits(b, a);
+    if (this.bodyHits) {
+      this._bodyHits(a, b, !near);
+      this._bodyHits(b, a, !near);
+    }
+    if (near) {
+      this._bladeClearance(a, b);
+      this._bladeClearance(b, a);
+    }
   }
 
   // ---- 1. Blade on blade ------------------------------------------------------------------
@@ -268,6 +299,9 @@ export class CombatSystem {
 
     this.swings.get(a).steel = true;
     this.swings.get(b).steel = true;
+    // Seen by the fighter's other pairs too: this swing met steel, it is no clean miss.
+    a.steelSwing = a.controller.swingId;
+    b.steelSwing = b.controller.swingId;
 
     if (fresh && approach >= CONTACT.clashSpeed) {
       this._clash(a, b, { point, normal: _n.clone(), approach, levA, sA, sB, kindA: sa.kind, kindB: sb.kind, edgeA, edgeB, impulse: j });
@@ -385,7 +419,7 @@ export class CombatSystem {
 
   // ---- 2. Blade on body -------------------------------------------------------------------
 
-  _bodyHits(att, def) {
+  _bodyHits(att, def, far = false) {
     const track = this.swings.get(att);
     const ctl = att.controller;
     if (track.swingId !== ctl.swingId) {
@@ -412,6 +446,7 @@ export class CombatSystem {
     }
     if (track.hit) return;
     track.peak = Math.max(track.peak, att.tipSpeed);
+    if (far) return; // out of reach: the swing is tracked, nothing can be touched
 
     const body = att.body;
     const bladeTravel = travel(body, BLADE);
@@ -468,6 +503,7 @@ export class CombatSystem {
     }
     att.syncSword();
     ctl.onHitLanded();
+    att.woundSwing = ctl.swingId;
 
     const direction = _vel.clone().normalize();
     def.receiveHit({ point, direction, speed, damage, zone: bestBox.zone, lethal });
@@ -494,6 +530,11 @@ export class CombatSystem {
     if (!track.open) return;
     track.open = false;
     if (track.hit) return;
+    // With several foes around, a swing is judged once — against the foe it was aimed at —
+    // and it is no miss if it met steel or flesh anywhere else.
+    if (att.opponent && att.opponent !== def) return;
+    if (att.woundSwing === track.swingId) return;
+    if (att.steelSwing === track.swingId) track.steel = true;
     // A committed blow that met neither steel nor flesh overextends the attacker.
     if (track.kind === 'strike' && !track.steel) att.spendStamina(4 + 10 * track.charge);
     if (track.steel) return; // parried: reported as a clash
@@ -508,6 +549,96 @@ export class CombatSystem {
     });
   }
 }
+
+// ---- 4. Close quarters: steel never rests inside a body --------------------------------------
+
+/**
+ * Push `att`'s blade, cross and hilt out of `def`'s capsules. Whatever the hit logic did
+ * not already stop (a blade at rest pressed into a chest at grappling distance, a guard
+ * shoved into a helm, a recovering blade swinging back through a body) is swept over the
+ * tick so it can't skip through between ticks: it is stopped at the surface (its velocity
+ * into the body absorbed), pushed out with a little air, and the two bodies are given a
+ * small pushback impulse apart.
+ */
+CombatSystem.prototype._bladeClearance = function bladeClearance(att, def) {
+  if (!att.armed || def.down) return;
+  const body = att.body;
+  const boxes = def.hitboxes.boxes;
+  const samplers = this.samplers.get(att);
+  const boxSamplers = this.boxSamplers.get(def);
+  for (const seg of SOLID_SEGMENTS) {
+    const sample = samplers[seg.kind];
+    const segTravel = travel(body, seg);
+    // Swept: a fast-moving part is stopped where it first met the body.
+    if (segTravel > seg.r) {
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        const R = box.r + seg.r;
+        if (segTravel <= R * 0.5) continue;
+        const boxTravel = Math.max(box.prevA.distanceTo(box.currA), box.prevB.distanceTo(box.currB));
+        const res = sweepSegments(sample, boxSamplers[i], R, sweepSteps(segTravel + boxTravel, R), this._bodySweep);
+        if (res.hit && res.t > 0 && res.t < 1) {
+          body.rewind(res.t);
+          _inward.subVectors(res.c2, res.c1);
+          if (_inward.lengthSq() > 1e-10) {
+            _inward.normalize();
+            _local.subVectors(res.c1, body.position).applyQuaternion(_invQ.copy(body.quaternion).invert());
+            body.pointVelocity(_local, _vel);
+            const vIn = _vel.dot(_inward);
+            if (vIn > 0) body.applyImpulse(res.c1, _J.copy(_inward).multiplyScalar(-vIn / body.inverseMassAt(res.c1, _inward)));
+          }
+        }
+      }
+    }
+    // Static: resolve whatever overlap remains at the end of the tick. Iterated, because a
+    // blade lying across neighbouring capsules (under the chin: head above, neck below)
+    // would otherwise just be passed back and forth between them.
+    for (let pass = 0; pass < STATIC_PASSES; pass++) {
+      let moved = false;
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        const reach = box.r + seg.r + CLEARANCE;
+        sample(1, _a0, _a1);
+        const d2 = closestSegmentSegment(_a0, _a1, box.currA, box.currB, _closest);
+        if (d2 >= reach * reach) continue;
+        const d = Math.sqrt(d2);
+        if (d > 1e-6) _n.subVectors(_closest.c1, _closest.c2).multiplyScalar(1 / d);
+        else _n.subVectors(body.position, _closest.c2).normalize();
+        // Out of the head, neck and trunk the way out is away from the body, not up into the
+        // next capsule of the stack: drop the vertical part unless the steel lies on top.
+        if (TRUNK_ZONES.has(box.zone) && Math.abs(_n.y) < 0.9) {
+          _n.y = 0;
+          _n.normalize();
+        }
+        const pen = reach - d;
+        _tmp.subVectors(_closest.c1, body.position);
+        const lever = _tmp.length();
+        if (seg === BLADE && lever > 0.2) {
+          // Out along the blade: turn it about the hands, as a wrist would.
+          _axis.crossVectors(_tmp, _n);
+          const len = _axis.length();
+          if (len > 1e-6) body.applyRotationCorrection(_axis.multiplyScalar(1 / len), Math.min(pen / lever, 0.6));
+          else body.applyCorrection(_J.copy(_n).multiplyScalar(pen));
+        } else {
+          body.applyCorrection(_J.copy(_n).multiplyScalar(pen));
+        }
+        moved = true;
+        // Pushback: a cross or hilt shoved into a body (grappling distance) shoves the bodies
+        // apart. A point merely resting on a chest is only turned aside, not used as a lever.
+        const h = Math.hypot(_n.x, _n.z);
+        if (pass === 0 && seg !== BLADE && h > 1e-4) {
+          const push = Math.min(0.5, pen * PUSHBACK);
+          def.velocity.x -= (_n.x / h) * push;
+          def.velocity.z -= (_n.z / h) * push;
+          att.velocity.x += (_n.x / h) * push * 0.5;
+          att.velocity.z += (_n.z / h) * push * 0.5;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+  att.syncSword();
+};
 
 /** Why a near miss missed, read from the defender's posture at the closest approach. */
 function evasionReason(def) {

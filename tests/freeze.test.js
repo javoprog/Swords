@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Quaternion, Vector3 } from 'three';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { Match, PHASE } from '../src/game/Match.js';
+import { PHASE } from '../src/game/Match.js';
+import { duel } from './helpers.js';
 import { quatFromYX } from '../src/ik/TwoBoneIK.js';
 import { Action } from '../src/warrior/CombatController.js';
 import { SWORD } from '../src/warrior/Longsword.js';
@@ -62,7 +63,7 @@ function presser() {
 }
 
 function audit(seed, mode, seconds) {
-  const m = new Match({ seed, mode });
+  const m = duel({ seed, mode });
   const drive = presser();
   const prev = m.warriors.map((w) => w.body.position.clone());
   let zeroRun = 0;
@@ -113,7 +114,7 @@ test('swords never hang in mid-air through prolonged binds and clashes', () => {
 });
 
 test('blades pressed through each other at the start of a tick slide apart instead of freezing', () => {
-  const m = new Match({ mode: 'passive' });
+  const m = duel({ mode: 'passive' });
   for (let i = 0; i < 40; i++) m.tick(DT);
   m.events.length = 0;
   const A = m.player.body;

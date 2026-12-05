@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Vector3 } from 'three';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { CONTROL, Match, PHASE } from '../src/game/Match.js';
+import { CONTROL, Match, OUTCOME, PHASE } from '../src/game/Match.js';
+import { duel } from './helpers.js';
 import {
   INPUT_FRAME_BYTES,
   SNAPSHOT_VERSION,
@@ -47,7 +48,7 @@ function run(m, ticks, startTick = m.tickCount) {
 
 // ---- Input frames ------------------------------------------------------------------------
 
-test('input frames: 25 bytes, flags exact, axes quantised within one step', () => {
+test('input frames: 27 bytes, flags exact, axes quantised within one step', () => {
   const it = createIntent();
   it.move.set(0.7071, -0.31);
   it.lean.set(-0.2, 0.95);
@@ -104,8 +105,8 @@ test('input frames: quantisation is idempotent, garbage is clamped, short frames
 
 test('lockstep: two peers fed the same frame bytes simulate identical matches', () => {
   // Peer A samples its fencer and sends frames; peer B only ever sees the bytes.
-  const a = new Match({ seed: 21, mode: 'full' });
-  const b = new Match({ seed: 21, mode: 'full' });
+  const a = duel({ seed: 21, mode: 'full' });
+  const b = duel({ seed: 21, mode: 'full' });
   const wire = [];
   const ia = createIntent();
   const ib = createIntent();
@@ -125,7 +126,7 @@ test('lockstep: two peers fed the same frame bytes simulate identical matches', 
 // ---- Snapshots ---------------------------------------------------------------------------
 
 test('snapshots are plain JSON and restore into a fresh match that continues bit-identically', () => {
-  const original = new Match({ seed: 7, mode: 'full' });
+  const original = duel({ seed: 7, mode: 'full' });
   run(original, 6.5 / DT);
   const snap = createSnapshot(original);
   assert.equal(snap.version, SNAPSHOT_VERSION);
@@ -134,7 +135,7 @@ test('snapshots are plain JSON and restore into a fresh match that continues bit
   assert.deepEqual(JSON.parse(json), snap, 'survives a JSON round trip');
 
   // A different seed, mode and history: the snapshot overrides all of it.
-  const copy = new Match({ seed: 99, mode: 'passive' });
+  const copy = duel({ seed: 99, mode: 'passive' });
   run(copy, 1.1 / DT, 0);
   applySnapshot(copy, JSON.parse(json));
   assert.equal(fingerprint(copy), json, 'restored state reads back identically');
@@ -146,7 +147,7 @@ test('snapshots are plain JSON and restore into a fresh match that continues bit
 });
 
 test('rollback: rewinding a match to a snapshot and replaying the same inputs reproduces it', () => {
-  const m = new Match({ seed: 3, mode: 'full', control: [CONTROL.AI, CONTROL.AI] });
+  const m = duel({ seed: 3, mode: 'full', control: [CONTROL.AI, CONTROL.AI] });
   for (let i = 0; i < 9 / DT; i++) m.tick(DT);
   const snap = createSnapshot(m);
   for (let i = 0; i < 4 / DT; i++) m.tick(DT);
@@ -156,31 +157,75 @@ test('rollback: rewinding a match to a snapshot and replaying the same inputs re
   assert.equal(fingerprint(m), first);
 });
 
-test('snapshots capture ragdolls, the round flow and the RNG mid-knockout', () => {
-  const m = new Match({ seed: 11, mode: 'full', countdown: 0.5, roundsToWin: 2 });
+test('snapshots capture ragdolls, the encounter flow and the RNG mid-knockout', () => {
+  const m = duel({ seed: 11, mode: 'full' });
   run(m, 2 / DT);
   const victim = m.partner;
   const head = new Vector3().addVectors(victim.hitboxes.boxes[0].currA, victim.hitboxes.boxes[0].currB).multiplyScalar(0.5);
   victim.receiveHit({ point: head, direction: new Vector3(1, 0, -0.3).normalize(), speed: 18, damage: 120, zone: 'head', lethal: true });
   run(m, 0.6 / DT);
-  assert.equal(m.phase, PHASE.ROUND_OVER);
+  assert.equal(m.phase, PHASE.OVER);
   assert.ok(victim.down);
   const snap = JSON.parse(JSON.stringify(createSnapshot(m)));
 
-  const copy = new Match({ seed: 1, mode: 'passive' });
+  const copy = duel({ seed: 1, mode: 'passive' });
   applySnapshot(copy, snap);
-  assert.ok(copy.partner.down && copy.phase === PHASE.ROUND_OVER && copy.score[0] === 1);
-  // Through the fall, the next round's countdown and into the fight.
+  assert.ok(copy.partner.down && copy.phase === PHASE.OVER && copy.outcome === OUTCOME.VICTORY);
+  // Through the fall, the restart and into the next fight.
   run(m, 5 / DT);
   run(copy, 5 / DT);
   assert.equal(fingerprint(copy), fingerprint(m));
-  assert.equal(m.roundNumber, 2);
+  assert.equal(m.encounter, 2);
   assert.equal(m.phase, PHASE.FIGHT);
 });
 
 test('applying a snapshot from another version or shape fails loudly', () => {
-  const m = new Match();
+  const m = duel();
   const snap = createSnapshot(m);
   assert.throws(() => applySnapshot(m, { ...snap, version: 999 }), /version/);
   assert.throws(() => applySnapshot(m, { ...snap, fighters: [snap.fighters[0]] }), /fighter count/);
+});
+
+test('input frames carry the step 5 controls: run, soft focus and turning', () => {
+  const it = createIntent();
+  for (const [sprint, focus, turn] of [
+    [true, false, 0.0123],
+    [false, true, -0.25],
+    [true, true, 0],
+    [false, false, 3.9],
+  ]) {
+    it.sprint = sprint;
+    it.focus = focus;
+    it.turn = turn;
+    const { intent } = decodeInputFrame(encodeInputFrame(it, 7));
+    assert.equal(intent.sprint, sprint);
+    assert.equal(intent.focus, focus);
+    assert.ok(Math.abs(intent.turn - turn) <= 0.5 / 8192 + 1e-12, `turn ${turn}`);
+  }
+});
+
+test('1v5 on the hills: a snapshot mid-melee continues bit-identically (lockstep-ready)', () => {
+  const play = (m, ticks) => {
+    const it = createIntent();
+    for (let i = 0; i < ticks; i++) {
+      const tick = m.tickCount;
+      const q = quantizeIntent(scriptedIntent(tick), it);
+      q.sprint = tick % 900 < 200;
+      q.turn = Math.sin(tick * 0.01) * 0.01;
+      q.focus = tick % 700 === 0;
+      m.tick(DT, () => q);
+      m.events.length = 0;
+    }
+  };
+  const original = new Match({ seed: 31 });
+  assert.equal(original.fighters.length, 6);
+  play(original, 6 / DT);
+  const snap = JSON.parse(JSON.stringify(createSnapshot(original)));
+  const copy = new Match({ seed: 2, difficulty: 'normal' });
+  applySnapshot(copy, snap);
+  assert.equal(copy.difficulty, original.difficulty);
+  play(original, 6 / DT);
+  play(copy, 6 / DT);
+  assert.equal(fingerprint(copy), fingerprint(original));
+  assert.throws(() => applySnapshot(new Match({ enemies: 3 }), snap), /fighter count/);
 });

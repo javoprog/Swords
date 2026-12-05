@@ -43,6 +43,10 @@ export const FIRST_PERSON = Object.freeze({
   maxStep: 1 / 240,
   near: 0.03,
   maxFeedforward: 8, // m/s and rad/s
+  /** Lying on the ground, the lens stays this far above it… */
+  groundClearance: 0.16,
+  /** …and a face-down head looks at most this far (sine) below the horizon, not into the dirt. */
+  downedGaze: -0.34,
 });
 
 const UP = new Vector3(0, 1, 0);
@@ -78,9 +82,10 @@ const _euler = new Vector3();
  * Presentation only: it reads the interpolated pose and never touches the simulation.
  */
 export class FirstPersonRig {
-  constructor(camera, settings) {
+  constructor(camera, settings, { ground = () => 0 } = {}) {
     this.camera = camera;
     this.settings = settings;
+    this.ground = ground;
     this.position = new Vector3();
     this.velocity = new Vector3();
     this.quaternion = new Quaternion();
@@ -138,6 +143,17 @@ export class FirstPersonRig {
       _right.subVectors(p[JOINT.SHOULDER_R], p[JOINT.SHOULDER_L]);
       quatFromYX(_u, _right, outQuat);
       outPos.copy(FIRST_PERSON.ragdollMount).applyQuaternion(outQuat).add(p[JOINT.HEAD]);
+      // Face down in the grass the eyes would see nothing but dirt: lift the gaze to just
+      // below the horizon (about the lens's own horizontal axis) and keep it above the slope.
+      _f.copy(FORWARD).applyQuaternion(outQuat);
+      if (_f.y < FIRST_PERSON.downedGaze) {
+        _tmp.crossVectors(_f, UP);
+        if (_tmp.lengthSq() < 1e-6) _tmp.copy(X).applyQuaternion(outQuat);
+        _tmp.normalize();
+        _q.setFromAxisAngle(_tmp, Math.asin(FIRST_PERSON.downedGaze) - Math.asin(clamp(_f.y, -1, 1)));
+        outQuat.premultiply(_q);
+      }
+      outPos.y = Math.max(outPos.y, this.ground(outPos.x, outPos.z) + FIRST_PERSON.groundClearance);
       this.horizonRoll = 0;
       return;
     }
@@ -253,6 +269,8 @@ export class FirstPersonRig {
     cam.position.copy(this.position);
     cam.position.x += 0.012 * tr * Math.sin(t * 33.1);
     cam.position.y += 0.01 * tr * Math.sin(t * 47.9 + 0.4);
+    // The springs may overshoot a landing: the lens itself never dips into the hillside.
+    cam.position.y = Math.max(cam.position.y, this.ground(cam.position.x, cam.position.z) + FIRST_PERSON.groundClearance * 0.6);
 
     const fov = renderFov(this.settings, aspect);
     if (Math.abs(cam.fov - fov) > 1e-3 || cam.near !== FIRST_PERSON.near) {

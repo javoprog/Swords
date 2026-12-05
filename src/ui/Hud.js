@@ -1,28 +1,23 @@
-import { PHASE } from '../game/Match.js';
+import { OUTCOME, PHASE } from '../game/Match.js';
 import { Action } from '../warrior/CombatController.js';
-import { PRACTICE_MODES } from '../warrior/SparringAI.js';
+import { DIFFICULTY } from '../warrior/SparringAI.js';
 
-const CONTROLS = [
-  ['Mouse', 'Move the hands — your guard (analog)'],
-  ['Wheel', 'Extend or withdraw the guard'],
-  ['LMB hold', 'Wind up; move the mouse to pick the side the cut comes from. Raise the hands first for a high cut'],
-  ['LMB release', 'Strike — a longer windup cuts harder'],
+export const CONTROLS = Object.freeze([
+  ['W A S D', 'Move freely, relative to where you face'],
+  ['Shift + W', 'Run — fast, costs stamina, guard carried (no attacks while running)'],
+  ['Mouse', 'Move the hands (guard). Push past the edge of the guard to turn · ← → turn too'],
+  ['Tab', 'Soft focus on the foe ahead (your body leans toward them; turn away to let go)'],
+  ['Wheel', 'Extend or withdraw the guard · Shift + wheel: stance depth'],
+  ['LMB hold / release', 'Wind up (mouse picks the side) / strike — a longer windup cuts harder'],
   ['RMB', 'Feint: abort a windup or a cut that has not yet landed'],
-  ['F / MMB', 'Thrust (hold to stay extended)'],
-  ['W + attack', 'Lunge: step in with the cut or thrust'],
-  ['Wide guard', 'Carry the hands far to a side to stand the blade up as a parry'],
-  ['W A S D', 'Footwork — you always square up to your opponent'],
-  ['Q / E', 'Lean left / right'],
-  ['Space + mouse', 'Lean the torso freely — pull back to void a thrust'],
-  ['C (hold)', 'Crouch under high cuts · Shift + wheel sets stance depth'],
-  ['1 – 6', 'Practice mode for the partner'],
-  ['V', 'Camera: first-person → over-the-shoulder → free orbit (arrows, −/=)'],
-  ['B', 'Optics / comfort panel (frees the mouse for the sliders)'],
-  ['G · O', 'Local 2P (a second gamepad drives the partner) · AI-vs-AI spectator'],
-  ['M', 'Mute / unmute (volume in the B panel)'],
-  ['R · H · `', 'Instant rematch · this help · debug view + telemetry'],
-  ['Gamepad', 'LS move · RS guard / windup side · RT strike · B feint · X thrust · LT crouch · LB/RB lean'],
-];
+  ['F / MMB', 'Thrust (hold to stay extended) · W + attack lunges'],
+  ['Q / E · Space + mouse', 'Lean · lean the torso freely (pull back to void a thrust)'],
+  ['C (hold)', 'Crouch under high cuts'],
+  ['1 – 5 · K', 'Number of enemies (1v1 … 1v5) · difficulty: normal → hard → nightmare'],
+  ['V · H', 'Camera: first-person ↔ over-the-shoulder · hide / show all UI'],
+  ['R · M · `', 'Restart the fight now · sound on/off · debug view + telemetry'],
+  ['Gamepad', 'LS move (L3 run) · RS guard, hard over turns · R3 focus · RT strike · B feint · X thrust · LT crouch'],
+]);
 
 const ACTION_COLORS = {
   [Action.GUARD]: '#cfd6dd',
@@ -46,41 +41,41 @@ function el(tag, className, parent, text) {
 }
 
 /**
- * DOM overlay: vitals for both fighters, round score, combat callouts, state readout,
- * analog guard pad, controls card, the engage screen and (with the debug view) a
- * combat telemetry log.
+ * DOM overlay: your vitals and those of the foe you're fighting, enemies left, combat
+ * callouts, state readout, analog guard pad, the engage / pause screen (with the controls)
+ * and (with the debug view) a combat telemetry log. `setVisible(false)` hides all of it.
  */
 export class Hud {
   constructor(root) {
     this.root = root;
+    this.visible = true;
 
-    // ---- Vitals & score -------------------------------------------------------------------
+    // ---- Vitals ---------------------------------------------------------------------------
     const vitals = el('div', 'hud-vitals', root);
-    this.fighters = [this._fighterBlock(vitals, 'You', 'left'), null];
-    const round = el('div', 'hud-round', vitals);
-    this.roundLabel = el('div', 'hud-round-label', round, 'ROUND 1');
-    this.scoreLabel = el('div', 'hud-round-score', round, '0 — 0');
-    this.fighters[1] = this._fighterBlock(vitals, 'Partner', 'right');
+    this.you = this._fighterBlock(vitals, 'You', 'left');
+    const count = el('div', 'hud-round', vitals);
+    this.countLabel = el('div', 'hud-round-label', count, 'ENEMIES');
+    this.countValue = el('div', 'hud-round-score', count, '5 / 5');
+    this.foe = this._fighterBlock(vitals, '—', 'right');
     this.callout = el('div', 'hud-callout', root);
     this._calloutTimer = 0;
     this.banner = el('div', 'hud-banner hidden', root);
     this.bannerText = el('div', 'hud-banner-text', this.banner);
     this.bannerSub = el('div', 'hud-banner-sub', this.banner);
-    this.names = ['You', 'Partner'];
 
     // ---- State panel ----------------------------------------------------------------------
     const panel = el('div', 'hud-panel hud-state', root);
     el('div', 'hud-title', panel, 'SWORDS');
-    el('div', 'hud-sub', panel, 'Step 4 · first-person');
+    el('div', 'hud-sub', panel, 'Step 5 · open battlefield');
     this.rows = {};
     for (const [key, label] of [
       ['stance', 'Stance'],
       ['action', 'Action'],
       ['tip', 'Tip speed'],
       ['body', 'Posture'],
-      ['partner', 'Partner'],
-      ['mode', 'Practice'],
-      ['match', 'Match'],
+      ['move', 'Moving'],
+      ['foe', 'Facing'],
+      ['fight', 'Fight'],
     ]) {
       const row = el('div', 'hud-row', panel);
       el('span', 'hud-label', row, label);
@@ -98,17 +93,6 @@ export class Hud {
     this.padCtx = this.pad.getContext('2d');
     el('div', 'hud-pad-label', padWrap, 'guard');
 
-    // ---- Help card --------------------------------------------------------------------------
-    this.help = el('div', 'hud-panel hud-help', root);
-    el('div', 'hud-help-title', this.help, 'Controls');
-    for (const [k, v] of CONTROLS) {
-      const row = el('div', 'hud-help-row', this.help);
-      el('kbd', null, row, k);
-      el('span', null, row, v);
-    }
-    const modes = el('div', 'hud-help-modes', this.help);
-    PRACTICE_MODES.forEach((m, i) => el('div', null, modes, `${i + 1} · ${m.label} — ${m.hint}`));
-
     // ---- Telemetry (debug) ------------------------------------------------------------------
     this.telemetry = el('div', 'hud-panel hud-telemetry hidden', root);
     el('div', 'hud-help-title', this.telemetry, 'Combat telemetry');
@@ -117,13 +101,19 @@ export class Hud {
     this.telemetryLog = el('div', 'hud-telemetry-log', this.telemetry);
     this.lines = [];
 
-    // ---- Engage overlay ---------------------------------------------------------------------
+    // ---- Engage / pause overlay, with the controls -------------------------------------------
     this.overlay = el('div', 'hud-overlay', root);
     const card = el('div', 'hud-overlay-card', this.overlay);
     el('div', 'hud-overlay-title', card, 'SWORDS');
-    el('div', 'hud-overlay-text', card, 'Physics- and IK-driven longsword duelling');
+    el('div', 'hud-overlay-text', card, 'One against five on an open hillside — physics- and IK-driven longsword');
     this.engageButton = el('button', 'hud-engage', card, 'Click to take up the sword');
-    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse · H controls · V camera · B optics & sound · 1–6 practice modes · G local 2P · O spectate');
+    const controls = el('div', 'hud-controls', card);
+    for (const [k, v] of CONTROLS) {
+      const row = el('div', 'hud-help-row', controls);
+      el('kbd', null, row, k);
+      el('span', null, row, v);
+    }
+    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse');
 
     this.fps = el('div', 'hud-fps', root);
     this._fpsAccum = 0;
@@ -148,28 +138,27 @@ export class Hud {
     return el('div', 'hud-bar-fill', track);
   }
 
-  /** Engage screen shows whenever the mouse is free — except while a panel needs it. */
-  setLocked(locked, suppressOverlay = false) {
-    this.overlay.classList.toggle('hidden', locked || suppressOverlay);
+  /** Show or hide every HUD element at once (H). Hidden means nothing is drawn at all. */
+  setVisible(visible) {
+    this.visible = !!visible;
+    this.root.classList.toggle('hud-off', !this.visible);
   }
 
-  toggleHelp(force) {
-    this.help.classList.toggle('hidden', force === undefined ? undefined : !force);
+  toggleVisible() {
+    this.setVisible(!this.visible);
+    return this.visible;
+  }
+
+  /** Engage screen shows whenever the mouse is free. */
+  setLocked(locked) {
+    this.overlay.classList.toggle('hidden', locked);
   }
 
   setTelemetryVisible(visible) {
     this.telemetry.classList.toggle('hidden', !visible);
   }
 
-  /** Fighter names on the vitals bars and in callouts (2P / spectator relabel them). */
-  setNames(names) {
-    this.names = [...names];
-    this.fighters.forEach((f, i) => {
-      f.name.textContent = names[i];
-    });
-  }
-
-  /** Big message in the centre (rounds, K.O., match). Infinity keeps it up until replaced. */
+  /** Big message in the centre. Infinity keeps it up until replaced. */
   showBanner(text, seconds = 1.6, sub = '') {
     this.bannerText.textContent = text;
     this.bannerSub.textContent = sub;
@@ -182,7 +171,7 @@ export class Hud {
     this._bannerTimer = undefined;
   }
 
-  /** Short callout under the score (mode changes, notices). */
+  /** Short callout under the vitals (mode changes, notices). */
   notify(text, tone = 'neutral', seconds = 1.8) {
     this._say(text, tone, seconds);
   }
@@ -199,64 +188,65 @@ export class Hud {
     this.telemetryLog.replaceChildren(...this.lines.map((l) => el('div', null, null, l)));
   }
 
-  /** Turn simulation events into callouts and telemetry lines. */
+  /** Turn simulation events into callouts (yours only) and telemetry lines (everyone's). */
   onEvent(e, player, match) {
-    const name = (w) => this.names[w === player ? 0 : 1];
-    const solo = this.names[0] === 'You';
+    const name = (w) => (w === player ? 'you' : w?.name ?? '—');
+    const mine = (...ws) => ws.includes(player);
     switch (e.type) {
       case 'clash': {
-        const who = name(e.defender);
         this._log(
-          `CLASH ${e.speed.toFixed(1)} m/s · ${who} met it on the ${e.defenderContact} · leverage ${pct(e.leverage)} · edge ${pct(e.edgeAlignment)}` +
+          `CLASH ${e.speed.toFixed(1)} m/s · ${name(e.defender)} met ${name(e.attacker)} on the ${e.defenderContact} · leverage ${pct(e.leverage)} · edge ${pct(e.edgeAlignment)}` +
             (e.double ? ' · double' : '') +
             (e.hitstopMs ? ` · hitstop ${e.hitstopMs} ms` : ''),
         );
+        if (!mine(e.attacker, e.defender)) break;
         if (e.double) this._say('CLASH', 'neutral');
         else if (e.defender === player) this._say(`PARRIED · ${e.defenderContact} · leverage ${pct(e.leverage)}`, 'good');
-        else this._say(`PARRIED BY PARTNER · ${pct(e.leverage)}`, 'warn');
+        else this._say(`PARRIED BY ${name(e.defender).toUpperCase()}`, 'warn');
         break;
       }
       case 'bind':
         this._log('BIND — blades in sustained contact');
-        this._say('BIND', 'neutral', 0.9);
+        if (match && match.combat.bind.active) this._say('BIND', 'neutral', 0.9);
         break;
       case 'unbind':
         this._log(`bind released after ${Math.round((e.ticks * 1000) / 120)} ms · ${e.control ? `${name(e.control)} held the centre` : 'centre even'}`);
         break;
       case 'hit':
         this._log(
-          `HIT ${name(e.target)} · ${e.zone} · ${e.kind} ${e.speed.toFixed(1)} m/s · ${e.kind === 'thrust' ? 'point' : 'edge'} ${pct(e.alignment)} · ${e.damage.toFixed(0)} dmg${e.lethal ? ' · LETHAL' : ''}`,
+          `HIT ${name(e.attacker)} → ${name(e.target)} · ${e.zone} · ${e.kind} ${e.speed.toFixed(1)} m/s · ${e.kind === 'thrust' ? 'point' : 'edge'} ${pct(e.alignment)} · ${e.damage.toFixed(0)} dmg${e.lethal ? ' · LETHAL' : ''}`,
         );
-        if (e.target === player) this._say(`HIT TAKEN · ${e.zone}`, 'bad');
-        else this._say(`HIT · ${e.zone} · ${e.damage.toFixed(0)}`, 'good');
+        if (e.target === player) this._say(`HIT TAKEN · ${e.zone} · ${name(e.attacker)}`, 'bad');
+        else if (e.attacker === player) this._say(`HIT · ${e.zone} · ${e.damage.toFixed(0)}`, 'good');
         break;
       case 'miss':
-        this._log(
-          `MISS ${name(e.attacker)} → ${name(e.target)} by ${cm(e.margin)} · ${e.reason}${e.zone ? ` (nearest: ${e.zone})` : ''}`,
-        );
+        this._log(`MISS ${name(e.attacker)} → ${name(e.target)} by ${cm(e.margin)} · ${e.reason}${e.zone ? ` (nearest: ${e.zone})` : ''}`);
         if (e.target === player && e.reason !== 'out of distance' && e.margin < 0.35) this._say(`EVADED · ${e.reason} · ${cm(e.margin)}`, 'good');
         break;
       case 'broken':
         this._log(`${name(e.who)} — posture broken`);
-        this._say(e.who === player ? 'POSTURE BROKEN' : 'PARTNER OFF BALANCE', e.who === player ? 'bad' : 'good');
+        if (e.who === player) this._say('POSTURE BROKEN', 'bad');
+        else if (player.opponent === e.who) this._say(`${name(e.who).toUpperCase()} OFF BALANCE`, 'good');
         break;
-      case 'ko': {
-        this._log(`K.O. — ${e.winner ? `${name(e.winner)} win${e.winner === player && solo ? '' : 's'}` : 'double'} round ${e.round}`);
-        const text = !e.winner ? 'DOUBLE KILL' : solo ? (e.winner === player ? 'YOU WIN THE ROUND' : 'YOU FALL') : `${name(e.winner).toUpperCase()} TAKES THE ROUND`;
-        this.showBanner(text, 2.6, match ? `${match.score[0]} — ${match.score[1]}` : '');
+      case 'down':
+        this._log(`${name(e.who)} down`);
+        if (e.who !== player && match) {
+          const left = match.enemiesLeft;
+          this._say(left > 0 ? `${name(e.who).toUpperCase()} FALLS · ${left} LEFT` : `${name(e.who).toUpperCase()} FALLS`, 'good', 1.6);
+        }
         break;
-      }
-      case 'ready':
-        this.showBanner(`ROUND ${e.round}`, e.countdown + 0.2, 'ready…');
+      case 'focus':
+        if (e.who !== player) break;
+        this._say(e.target ? `FOCUS · ${name(e.target)}` : e.lost ? 'FOCUS LOST' : 'FOCUS RELEASED', 'neutral', 0.9);
         break;
       case 'fight':
-        this.showBanner('FIGHT', 0.8);
+        this.showBanner('FIGHT', 1.0, `1 v ${e.enemies}`);
+        this._log(`fight ${e.encounter} — 1 v ${e.enemies}`);
         break;
-      case 'match': {
-        const won = e.winner === player;
-        const text = solo ? (won ? 'VICTORY' : 'DEFEAT') : `${name(e.winner).toUpperCase()} WINS`;
-        this._log(`MATCH — ${name(e.winner)} ${e.score[0]}–${e.score[1]}`);
-        this.showBanner(text, Infinity, `${e.score[0]} — ${e.score[1]} · R for a rematch`);
+      case 'over': {
+        const won = e.outcome === OUTCOME.VICTORY;
+        this._log(`${won ? 'VICTORY' : 'DEFEAT'} after ${e.duration.toFixed(1)} s · ${e.felled} felled`);
+        this.showBanner(won ? 'VICTORY' : 'YOU FALL', Infinity, '');
         break;
       }
       default:
@@ -276,18 +266,16 @@ export class Hud {
       this._fpsFrames = 0;
     }
 
-    // Vitals.
-    match.warriors.forEach((w, i) => {
-      const f = this.fighters[i];
-      f.hpFill.style.width = pct(w.vitals.health / 100);
-      f.stFill.style.width = pct(w.vitals.stamina / 100);
-      f.st.classList.toggle('broken', w.vitals.broken);
-      f.block.classList.toggle('down', w.down);
-    });
-    this.roundLabel.textContent = match.phase === PHASE.MATCH_OVER ? 'MATCH OVER' : `ROUND ${match.roundNumber}`;
-    this.scoreLabel.textContent = `${match.score[0]} — ${match.score[1]}`;
-    if (match.phase === PHASE.READY && !this.banner.classList.contains('hidden')) {
-      this.bannerSub.textContent = `${Math.max(1, Math.ceil(match.phaseTime))}`;
+    // Vitals: you, and whoever you are fighting (your focus, or the nearest foe).
+    const foe = player.focus ?? player.opponent ?? match.fighters.find((w, i) => i > 0 && !w.down) ?? match.fighters[1];
+    this._vitals(this.you, player);
+    this._vitals(this.foe, foe);
+    this.foe.name.textContent = foe ? `${foe.name}${player.focus === foe ? ' · focus' : ''}` : '—';
+    this.countValue.textContent = `${match.enemiesLeft} / ${match.enemyCount}`;
+
+    if (match.phase === PHASE.OVER && !this.banner.classList.contains('hidden')) {
+      const left = Math.max(0, match.phaseTime);
+      this.bannerSub.textContent = match.autoRestart ? `again in ${Math.ceil(left)} · R now` : 'R to fight again';
     }
 
     this._calloutTimer -= dt;
@@ -296,6 +284,7 @@ export class Hud {
       this._bannerTimer -= dt;
       if (this._bannerTimer <= 0) this.banner.classList.add('hidden');
     }
+    if (match.phase === PHASE.FIGHT && this._bannerTimer === Infinity) this.hideBanner();
 
     this._textTimer -= dt;
     if (this._textTimer <= 0) {
@@ -309,22 +298,24 @@ export class Hud {
       this.rows.body.textContent =
         `crouch ${Math.round(v.crouch * 100)}% · lean ${(v.leanSide * 57.3).toFixed(0)}°/${(v.leanFwd * 57.3).toFixed(0)}°` +
         (intent.bodyMode ? ' · body' : '');
-      this.rows.partner.textContent = match.control[1] === 'ai' ? match.ai.status : 'second gamepad';
-      const mode = PRACTICE_MODES.find((m) => m.id === match.ai.mode);
-      this.rows.mode.textContent = `${PRACTICE_MODES.indexOf(mode) + 1} · ${mode.label}`;
-      this.modeHint.textContent = `${mode.hint} · keys 1–6`;
-      this.rows.match.textContent = `first to ${match.roundsToWin} · ${controlLabel ?? 'vs AI'}`;
+      const speed = Math.hypot(player.velocity.x, player.velocity.z);
+      this.rows.move.textContent = `${player.sprinting ? 'running' : speed > 0.15 ? 'walking' : 'standing'} · ${speed.toFixed(1)} m/s`;
+      this.rows.foe.textContent = foe && !foe.down ? `${foe.name} · ${player.distanceTo(foe).toFixed(1)} m${player.focus ? ' · focus' : ''}` : '—';
+      const tier = DIFFICULTY[match.difficulty];
+      this.rows.fight.textContent = `1 v ${match.enemyCount} · ${tier.label} · #${match.encounter}${controlLabel ? ` · ${controlLabel}` : ''}`;
+      const ai = match.ais[match.fighters.indexOf(foe)];
+      this.modeHint.textContent = foe && ai ? `${foe.name}: ${ai.status}` : '';
 
       if (debug) {
         if (profiler) this.telemetryPerf.replaceChildren(...profiler.summary().map((l) => el('div', null, null, l)));
-        const bind = match.combat.bind;
-        const c = match.combat.lastContact;
-        const name = (w) => (w === player ? 'you' : 'partner');
+        const combat = match.combat;
+        const bind = combat.bind;
+        const c = combat.lastContact;
         this.telemetryLive.textContent =
           (bind.active
-            ? `BIND ${Math.round((bind.ticks * 1000) / 120)} ms · centre: ${bind.control ? name(bind.control) : 'even'} · your leverage ${pct(bind.leverage)}`
+            ? `BIND ${Math.round((bind.ticks * 1000) / 120)} ms · centre: ${bind.control ? (bind.control === player ? 'you' : bind.control.name) : 'even'} · leverage ${pct(bind.leverage)}`
             : 'no bind') +
-          (c ? ` · last contact: your ${c.kindA} @${pct(c.sA)} vs ${c.kindB} @${pct(c.sB)}` : '') +
+          (c ? ` · last contact: ${c.kindA} @${pct(c.sA)} vs ${c.kindB} @${pct(c.sB)}` : '') +
           ` · tip ${player.tipSpeed.toFixed(1)} m/s`;
       }
     }
@@ -332,7 +323,15 @@ export class Hud {
     this.chargeBar.style.width = pct(charge);
     this.effortBar.style.width = pct(player.body.effort);
 
-    this._drawPad(ctl, player);
+    if (this.visible) this._drawPad(ctl, player);
+  }
+
+  _vitals(f, w) {
+    if (!w) return;
+    f.hpFill.style.width = pct(w.vitals.health / 100);
+    f.stFill.style.width = pct(w.vitals.stamina / 100);
+    f.st.classList.toggle('broken', w.vitals.broken);
+    f.block.classList.toggle('down', w.down);
   }
 
   _drawPad(ctl, player) {
@@ -367,6 +366,17 @@ export class Hud {
     ctx.stroke();
     ctx.setLineDash([]);
 
+    // Turning: the hands pushed past the edge of the guard.
+    const turn = ctl.turnOverflow;
+    if (Math.abs(turn) > 1e-4) {
+      ctx.strokeStyle = 'rgba(140,200,255,0.8)';
+      ctx.lineWidth = size / 45;
+      ctx.beginPath();
+      const mid = turn > 0 ? 0 : Math.PI;
+      ctx.arc(c, c, r + size * 0.03, mid - 0.5, mid + 0.5);
+      ctx.stroke();
+    }
+
     // Guard position (dot grows with extension).
     const gx = c + ctl.guard.x * r;
     const gy = c - ctl.guard.y * r;
@@ -378,6 +388,7 @@ export class Hud {
     // Lean marker.
     const lean = player.curr;
     ctx.strokeStyle = 'rgba(120,200,255,0.6)';
+    ctx.lineWidth = size / 150;
     ctx.strokeRect(c + lean.leanSide * r * 1.6 - size * 0.02, c - lean.leanFwd * r * 0.9 - size * 0.02, size * 0.04, size * 0.04);
 
     const arrow = (x0, y0, x1, y1, color, width) => {

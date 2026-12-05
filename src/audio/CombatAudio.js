@@ -19,8 +19,8 @@ const _tip = new Vector3();
 /**
  * Procedural combat foley — zero audio assets. Everything is synthesised with Web Audio:
  * inharmonic partials for ringing steel, filtered noise for scrapes, whooshes, breath and
- * sand, pitched-down sines for thuds, a generated impulse response for the courtyard's
- * reverb. The AudioContext is created on the first user gesture (browser autoplay rules);
+ * turf, pitched-down sines for thuds, a generated impulse response for the open valley's
+ * faint echo. The AudioContext is created on the first user gesture (browser autoplay rules);
  * until then — and wherever Web Audio is unavailable — every call is a silent no-op.
  */
 export class CombatAudio {
@@ -85,13 +85,13 @@ export class CombatAudio {
     comp.release.value = 0.18;
     this.master.connect(comp).connect(ctx.destination);
 
-    // Dry bus and a short courtyard reverb send.
+    // Dry bus and a light open-air reverb send (the far slopes answering back).
     this.bus = ctx.createGain();
     this.bus.connect(this.master);
     this.reverb = ctx.createConvolver();
-    this.reverb.buffer = this._impulse(1.3, 2.6);
+    this.reverb.buffer = this._impulse(1.8, 3.4);
     this.reverbSend = ctx.createGain();
-    this.reverbSend.gain.value = 0.22;
+    this.reverbSend.gain.value = 0.12;
     this.bus.connect(this.reverbSend).connect(this.reverb).connect(this.master);
 
     // Two seconds of white noise, shared by every noise-based voice.
@@ -100,8 +100,9 @@ export class CombatAudio {
     const data = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
-    // Continuous voices: one whoosh per sword, the bind scrape, the player's breath.
-    this.whooshes = [0, 1].map(() => this._loop('bandpass'));
+    // Continuous voices: one whoosh per sword (made as fighters appear), the bind scrape,
+    // the player's breath.
+    this.whooshes = [];
     this.scrape = this._loop('bandpass');
     this.breath = this._loop('bandpass');
     this._applyMaster();
@@ -113,7 +114,7 @@ export class CombatAudio {
     this.master.gain.setTargetAtTime(target, this.ctx.currentTime, 0.03);
   }
 
-  /** Exponentially decaying stereo noise: a small stone courtyard. */
+  /** Exponentially decaying stereo noise with sparse early reflections. */
   _impulse(seconds, decayPower) {
     const ctx = this.ctx;
     const len = Math.floor(ctx.sampleRate * seconds);
@@ -288,12 +289,17 @@ export class CombatAudio {
         break;
       }
       case 'fight':
-        this._bell(620, 0.35); // the judges' bell starts the round
+        this._bell(620, 0.3); // a bell across the valley: the fight is on
         break;
-      case 'match':
-        this._bell(520, 0.4);
-        setTimeout(() => this._bell(520, 0.32), 420);
-        setTimeout(() => this._bell(520, 0.26), 840);
+      case 'over':
+        if (e.outcome === 'victory') {
+          this._bell(520, 0.4);
+          setTimeout(() => this._bell(660, 0.32), 380);
+          setTimeout(() => this._bell(780, 0.26), 760);
+        } else {
+          this._bell(330, 0.36);
+          setTimeout(() => this._bell(262, 0.3), 700);
+        }
         break;
       default:
         break;
@@ -308,7 +314,10 @@ export class CombatAudio {
     const t = this.ctx.currentTime;
     const smooth = 0.03;
 
-    match.warriors.forEach((w, i) => {
+    const fighters = match.fighters ?? match.warriors;
+    while (this.whooshes.length < fighters.length) this.whooshes.push(this._loop('bandpass'));
+    for (let i = fighters.length; i < this.whooshes.length; i++) this.whooshes[i].gain.gain.setTargetAtTime(0, t, smooth);
+    fighters.forEach((w, i) => {
       const v = this.whooshes[i];
       const p = whooshParams(w.down ? 0 : w.tipSpeed);
       w.body.pointWorld(SWORD_POINTS.tip, _tip);
