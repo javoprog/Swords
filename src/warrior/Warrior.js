@@ -1,6 +1,9 @@
 import { Quaternion, Vector3 } from 'three';
+import { Hitboxes } from '../combat/Hitboxes.js';
+import { Vitals } from '../combat/Vitals.js';
 import { JointSpring, Spring } from '../math/springs.js';
 import { clamp, wrapAngle } from '../math/util.js';
+import { Ragdoll, createJoints, poseRigFromRagdoll, sampleJoints } from '../physics/Ragdoll.js';
 import { SwordBody } from '../physics/SwordBody.js';
 import { Action, CombatController } from './CombatController.js';
 import { Footwork } from './Footwork.js';
@@ -13,12 +16,17 @@ const HAND_REACH = ARM_REACH * 0.985 + 0.03; // includes a little shoulder protr
 const MIN_HANDS_AHEAD = 0.14; // grip centre must stay this far in front of the shoulder line
 const GROUND_CLEARANCE = 0.025;
 const GROUND_POINTS = [SWORD_POINTS.tip, SWORD_POINTS.pommel, SWORD_POINTS.guardLeft, SWORD_POINTS.guardRight];
+const OUT_OF_RANGE = 3.2; // m between fighters: safe to breathe
 
 const LOCOMOTION = Object.freeze({
   forward: 1.7,
   back: 1.25,
   strafe: 1.35,
   accel: 7.0, // m/s²
+  lungeSpeed: 2.4, // m/s burst when attacking while stepping in (one committed step)
+  lungeAccel: 18,
+  lungeTime: 0.26,
+  lungeCost: 4,
 });
 
 const _desired = new Vector3();
@@ -33,12 +41,15 @@ const _grip = new Vector3();
 const _delta = new Vector3();
 const _fwd = new Vector3();
 const _tipVel = new Vector3();
+const _r = new Vector3();
 
 /**
- * One fighter: rig + sword body + combat controller + footwork + spring-damped posture.
+ * One fighter: rig + sword body + combat controller + footwork + spring-damped posture,
+ * plus vitals, hit volumes and a ragdoll for when they go down.
  *
- * tick(dt, intent) advances the simulation at the fixed rate; present(alpha) poses the
- * visible model by interpolating the last two simulation states.
+ * tick(dt, intent) advances the simulation at the fixed rate — including the full IK pose,
+ * so hit volumes are exact and deterministic; present(alpha) poses the visible model by
+ * interpolating the last two simulation states.
  */
 export class Warrior {
   constructor({ name = 'Warrior', accent = 0x8e2a22, position = new Vector3(), yaw = 0 } = {}) {
@@ -48,6 +59,14 @@ export class Warrior {
     this.body = new SwordBody(SWORD_PHYSICS);
     this.controller = new CombatController();
     this.footwork = new Footwork();
+    this.hitboxes = new Hitboxes(this.rig);
+    this.vitals = new Vitals();
+    this.ragdoll = new Ragdoll();
+    this.joints = createJoints();
+    this.prevJoints = createJoints();
+    this._viewJoints = createJoints();
+    /** Simulation events (hits taken, posture broken, down…) drained by the match. */
+    this.events = [];
 
     this.prev = new PoseState();
     this.curr = new PoseState();
@@ -61,7 +80,7 @@ export class Warrior {
       leanSide: new JointSpring({ frequency: 3.0, damping: 0.75, min: -0.6, max: 0.6 }),
       leanFwd: new JointSpring({ frequency: 3.4, damping: 0.8, min: -0.45, max: 0.9 }),
       twist: new JointSpring({ frequency: 3.8, damping: 0.7, min: -1.1, max: 1.1 }),
-      shiftFwd: new JointSpring({ frequency: 3.0, damping: 0.9, min: -0.12, max: 0.22 }),
+      shiftFwd: new JointSpring({ frequency: 3.0, damping: 0.9, min: -0.14, max: 0.22 }),
       headYaw: new JointSpring({ frequency: 3.0, damping: 0.9, min: -1.3, max: 1.3 }),
       headPitch: new JointSpring({ frequency: 3.0, damping: 0.9, min: -0.7, max: 0.6 }),
     };
@@ -71,6 +90,11 @@ export class Warrior {
     this.tipSpeed = 0;
     this.peakTipSpeed = 0;
     this.spawn(position, yaw);
+  }
+
+  /** Holding a sword and on their feet. */
+  get armed() {
+    return !this.down;
   }
 
   addTo(scene) {
@@ -88,6 +112,12 @@ export class Warrior {
     this.posture.leanFwd.reset(0.12);
     this.posture.twist.reset(-0.12);
     this.controller.reset();
+    this.vitals.reset();
+    this.down = false;
+    this.downTime = 0;
+    this.lunge = 0;
+    this._lastSwingId = this.controller.swingId;
+    this.events.length = 0;
     this._writePosture(p, 0);
     this.footwork.reset(p.rootPos, yaw, p.crouch);
     this.footwork.writeTo(p);
@@ -101,44 +131,59 @@ export class Warrior {
     p.swordQuat.copy(this.body.quaternion);
     this.prev.copy(p);
     this.view.copy(p);
+    this._poseForSimulation(true);
     this.tipSpeed = 0;
     this.peakTipSpeed = 0;
   }
 
   tick(dt, intent, time) {
+    if (this.down) {
+      this.downTime += dt;
+      this.ragdoll.step(dt);
+      for (const impact of this.ragdoll.impacts) this.events.push({ type: 'thud', who: this, ...impact });
+      return;
+    }
+
     const p = this.curr;
     this.prev.copy(p);
     const ctl = this.controller;
+    ctl.exhausted = this.vitals.broken;
+    ctl.strength = this.vitals.strength;
+    this.body.strength = this.vitals.strength;
     ctl.update(dt, intent);
+    this.spendStamina(ctl.takeSpent());
+
+    // A strike or thrust launched while stepping in becomes a lunge.
+    if (ctl.swingId !== this._lastSwingId) {
+      this._lastSwingId = ctl.swingId;
+      if (intent.move.y > 0.45) {
+        this.lunge = LOCOMOTION.lungeTime;
+        this.spendStamina(LOCOMOTION.lungeCost);
+      }
+    }
+    this.lunge = Math.max(0, this.lunge - dt);
 
     // ---- Footwork: acceleration-limited, slower while crouched or mid-attack ------------
     const busy = ctl.action === Action.CHAMBER || ctl.action === Action.STRIKE || ctl.action === Action.THRUST;
-    const speedScale = (1 - 0.45 * this.posture.crouch.value) * (busy ? 0.6 : 1);
+    const staggered = ctl.action === Action.STAGGER;
+    const speedScale = (1 - 0.45 * this.posture.crouch.value) * (busy ? 0.6 : 1) * (staggered ? 0.4 : 1);
     const fwdSpeed = intent.move.y >= 0 ? LOCOMOTION.forward : LOCOMOTION.back;
     _desired
       .set(intent.move.x * LOCOMOTION.strafe, 0, -intent.move.y * fwdSpeed)
-      .multiplyScalar(speedScale)
-      .applyAxisAngle(UP, p.yaw);
+      .multiplyScalar(speedScale);
+    let accel = LOCOMOTION.accel;
+    if (this.lunge > 0) {
+      _desired.z = Math.min(_desired.z, -LOCOMOTION.lungeSpeed * Math.max(0.6, intent.move.y));
+      accel = LOCOMOTION.lungeAccel;
+    }
+    _desired.applyAxisAngle(UP, p.yaw);
     _prevVel.copy(this.velocity);
     _dv.subVectors(_desired, this.velocity);
-    const maxDv = LOCOMOTION.accel * dt;
+    const maxDv = accel * dt;
     if (_dv.length() > maxDv) _dv.setLength(maxDv);
     this.velocity.add(_dv);
     p.rootPos.addScaledVector(this.velocity, dt);
-
-    const r = Math.hypot(p.rootPos.x, p.rootPos.z);
-    if (r > this.arenaRadius) {
-      const k = this.arenaRadius / r;
-      p.rootPos.x *= k;
-      p.rootPos.z *= k;
-      const nx = p.rootPos.x / this.arenaRadius;
-      const nz = p.rootPos.z / this.arenaRadius;
-      const vn = this.velocity.x * nx + this.velocity.z * nz;
-      if (vn > 0) {
-        this.velocity.x -= vn * nx;
-        this.velocity.z -= vn * nz;
-      }
-    }
+    this._keepInArena(p);
 
     // ---- Facing: always square up to the opponent, through a spring --------------------
     if (this.opponent) {
@@ -162,10 +207,17 @@ export class Warrior {
     const P = this.posture;
     P.crouch.target = intent.crouch;
     P.leanSide.target = intent.lean.x * 0.42 + clamp(accSide * 0.02, -0.12, 0.12);
+    // Leaning back is a void: the trunk tips back and the hips sit onto the rear leg.
+    const leanBack = Math.min(0, intent.lean.y);
     P.leanFwd.target =
-      ctl.target.leanFwd + intent.lean.y * 0.45 + P.crouch.value * 0.2 + clamp(accFwd * 0.025, -0.12, 0.12);
+      ctl.target.leanFwd +
+      Math.max(0, intent.lean.y) * 0.45 +
+      leanBack * 0.6 +
+      P.crouch.value * 0.2 * (1 + leanBack) +
+      clamp(accFwd * 0.025, -0.12, 0.12);
     P.twist.target = ctl.target.twist;
-    P.shiftFwd.target = ctl.target.shiftFwd + intent.lean.y * 0.05;
+    P.shiftFwd.target =
+      ctl.target.shiftFwd * (1 + leanBack) + Math.max(0, intent.lean.y) * 0.05 + leanBack * 0.14 + (this.lunge > 0 ? 0.08 : 0);
     this._aimHead(p);
     for (const spring of Object.values(P)) spring.step(dt);
     this._writePosture(p, time);
@@ -186,21 +238,149 @@ export class Warrior {
     body.setGainsTarget(ctl.gains);
     body.step(dt);
     this._constrainSword(p.yaw);
-    ctl.observe(this.anchor, p.yaw, body.position, body.quaternion);
+    this.syncSword();
 
-    p.swordPos.copy(body.position);
-    p.swordQuat.copy(body.quaternion);
+    // ---- Full pose (IK) for exact hit volumes; breath --------------------------------
+    this._poseForSimulation(false);
+    const distance = this.opponent ? this.distanceTo(this.opponent) : Infinity;
+    this.vitals.update(dt, {
+      idle: (ctl.action === Action.GUARD || ctl.action === Action.RECOVER) && this.velocity.length() < 0.6,
+      outOfRange: distance > OUT_OF_RANGE,
+    });
 
     body.pointVelocity(SWORD_POINTS.tip, _tipVel);
     this.tipSpeed = _tipVel.length();
     this.peakTipSpeed = Math.max(this.tipSpeed, this.peakTipSpeed - dt * 6);
   }
 
+  /** Write the (possibly collision-corrected) sword body into the pose and controller. */
+  syncSword() {
+    const p = this.curr;
+    p.swordPos.copy(this.body.position);
+    p.swordQuat.copy(this.body.quaternion);
+    this.controller.observe(this.anchor, p.yaw, this.body.position, this.body.quaternion);
+  }
+
+  /** Hitstop: hold the current pose without interpolating toward it. */
+  freeze() {
+    if (this.down) this.ragdoll.freeze();
+    else this.prev.copy(this.curr);
+  }
+
   present(alpha) {
+    if (this.down) {
+      this.ragdoll.interpolate(alpha, this._viewJoints, this.sword.object.position, this.sword.object.quaternion);
+      poseRigFromRagdoll(this.rig, this._viewJoints);
+      return;
+    }
     this.view.interpolate(this.prev, this.curr, alpha);
     this.rig.applyFullPose(this.view);
     this.sword.object.position.copy(this.view.swordPos);
     this.sword.object.quaternion.copy(this.view.swordQuat);
+  }
+
+  distanceTo(other) {
+    const a = this.curr.rootPos;
+    const b = other.curr.rootPos;
+    return Math.hypot(b.x - a.x, b.z - a.z);
+  }
+
+  /** Spend stamina; running dry breaks posture. */
+  spendStamina(amount) {
+    if (this.down || amount <= 0) return;
+    if (this.vitals.spend(amount)) {
+      this.controller.stagger(this.vitals.brokenTimer);
+      this.events.push({ type: 'broken', who: this });
+    }
+  }
+
+  /**
+   * A blow landed on this fighter. The momentum goes into the posture springs (the trunk
+   * twists away from the cut, the head snaps, the weight is knocked back), the body takes
+   * damage and stamina, and a lethal blow — or any clean hit while posture is broken —
+   * drops them into the ragdoll.
+   *
+   * hit: { point, direction (unit), speed, damage, zone, lethal }
+   */
+  receiveHit(hit) {
+    if (this.down) return;
+    const p = this.curr;
+    const P = this.posture;
+    const severity = clamp(hit.damage / 45, 0.12, 1.6);
+    const c = Math.cos(p.yaw);
+    const s = Math.sin(p.yaw);
+    const d = hit.direction;
+    const dSide = d.x * c - d.z * s;
+    const dFwd = -(d.x * s + d.z * c);
+    const height = clamp((hit.point.y - 0.8) / 0.8, 0.25, 1);
+
+    // Twist from the blow's moment about the spine.
+    _r.subVectors(hit.point, this.anchor);
+    const lever = Math.max(0.12, Math.hypot(_r.x, _r.z));
+    const torqueY = (_r.z * d.x - _r.x * d.z) / lever;
+    P.twist.impulse(torqueY * severity * 5);
+    P.leanSide.impulse(dSide * severity * 3.5 * height);
+    P.leanFwd.impulse(dFwd * severity * 3.5 * height);
+    P.shiftFwd.impulse(dFwd * severity * 0.8);
+    if (hit.zone === 'head' || hit.zone === 'neck') {
+      P.headYaw.impulse(-dSide * severity * 9);
+      P.headPitch.impulse(dFwd * severity * 6);
+    }
+    this.velocity.x += d.x * severity * 0.9;
+    this.velocity.z += d.z * severity * 0.9;
+
+    const wasBroken = this.vitals.broken;
+    this.vitals.damage(hit.damage);
+    this.spendStamina(6 + hit.damage * 0.4);
+    this.events.push({ type: 'wounded', who: this, zone: hit.zone, damage: hit.damage });
+
+    if (hit.lethal || this.vitals.health <= 0 || (wasBroken && hit.damage > 3)) {
+      this.collapse(hit);
+    } else if (severity > 0.3) {
+      this.controller.stagger(0.25 + 0.35 * severity);
+    }
+  }
+
+  /** Go down: hand the body over to the ragdoll, starting from this exact pose and motion. */
+  collapse(blow) {
+    if (this.down) return;
+    this.down = true;
+    this.downTime = 0;
+    this.velocity.set(0, 0, 0);
+    this.ragdoll.start(this.joints, this.prevJoints, blow, this.body);
+    this.events.push({ type: 'down', who: this });
+  }
+
+  /** Torso shudder from steel meeting steel (twist away from the push). */
+  kickTorso(amount) {
+    if (this.down) return;
+    this.posture.twist.impulse(amount);
+  }
+
+  _poseForSimulation(reset) {
+    this.rig.applyFullPose(this.curr);
+    this.rig.root.updateMatrixWorld(true);
+    this.hitboxes.capture(reset);
+    if (!reset) {
+      for (let i = 0; i < this.joints.length; i++) this.prevJoints[i].copy(this.joints[i]);
+    }
+    sampleJoints(this.rig, this.joints);
+    if (reset) for (let i = 0; i < this.joints.length; i++) this.prevJoints[i].copy(this.joints[i]);
+  }
+
+  _keepInArena(p) {
+    const r = Math.hypot(p.rootPos.x, p.rootPos.z);
+    if (r <= this.arenaRadius) return;
+    const k = this.arenaRadius / r;
+    p.rootPos.x *= k;
+    p.rootPos.z *= k;
+    const nx = p.rootPos.x / this.arenaRadius;
+    const nz = p.rootPos.z / this.arenaRadius;
+    const vn = this.velocity.x * nx + this.velocity.z * nz;
+    if (vn > 0) {
+      this.velocity.x -= vn * nx;
+      this.velocity.z -= vn * nz;
+    }
   }
 
   _writePosture(p, time) {
@@ -212,8 +392,9 @@ export class Warrior {
     p.shiftFwd = P.shiftFwd.value;
     p.headYaw = P.headYaw.value;
     p.headPitch = P.headPitch.value;
-    // Breathing deepens with effort.
-    p.breath = Math.sin(time * 1.7) * (0.012 + this.body.effort * 0.01);
+    // Breathing deepens with effort and fatigue.
+    const tired = 1 - this.vitals.stamina / 100;
+    p.breath = Math.sin(time * (1.7 + tired * 1.6)) * (0.012 + this.body.effort * 0.01 + tired * 0.012);
   }
 
   /** Eyes on the opponent's head. */

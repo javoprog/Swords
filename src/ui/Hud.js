@@ -1,17 +1,21 @@
 import { Action } from '../warrior/CombatController.js';
+import { PRACTICE_MODES } from '../warrior/SparringAI.js';
 
 const CONTROLS = [
   ['Mouse', 'Move the hands — your guard (analog)'],
   ['Wheel', 'Extend or withdraw the guard'],
-  ['LMB hold', 'Wind up; move the mouse to pick the side the cut comes from'],
+  ['LMB hold', 'Wind up; move the mouse to pick the side the cut comes from. Raise the hands first for a high cut'],
   ['LMB release', 'Strike — a longer windup cuts harder'],
   ['RMB', 'Feint: abort a windup or a cut that has not yet landed'],
   ['F / MMB', 'Thrust (hold to stay extended)'],
+  ['W + attack', 'Lunge: step in with the cut or thrust'],
+  ['Wide guard', 'Carry the hands far to a side to stand the blade up as a parry'],
   ['W A S D', 'Footwork — you always square up to your opponent'],
   ['Q / E', 'Lean left / right'],
-  ['Space + mouse', 'Lean the torso freely (analog)'],
-  ['C (hold)', 'Crouch · Shift + wheel sets stance depth'],
-  ['R · P · H · `', 'Reset · pause partner · this help · debug view'],
+  ['Space + mouse', 'Lean the torso freely — pull back to void a thrust'],
+  ['C (hold)', 'Crouch under high cuts · Shift + wheel sets stance depth'],
+  ['1 – 6', 'Practice mode for the partner'],
+  ['R · H · `', 'Restart match · this help · debug view + telemetry'],
   ['Gamepad', 'LS move · RS guard / windup side · RT strike · B feint · X thrust · LT crouch · LB/RB lean'],
 ];
 
@@ -22,7 +26,11 @@ const ACTION_COLORS = {
   [Action.RECOVER]: '#9fb2c4',
   [Action.FEINT]: '#b48cff',
   [Action.THRUST]: '#ff9a5a',
+  [Action.STAGGER]: '#ff5a5a',
 };
+
+const pct = (v) => `${Math.round(v * 100)}%`;
+const cm = (m) => `${Math.max(0, m * 100).toFixed(0)} cm`;
 
 function el(tag, className, parent, text) {
   const node = document.createElement(tag);
@@ -32,15 +40,30 @@ function el(tag, className, parent, text) {
   return node;
 }
 
-/** DOM overlay: state readout, analog guard pad, controls card and the engage screen. */
+/**
+ * DOM overlay: vitals for both fighters, round score, combat callouts, state readout,
+ * analog guard pad, controls card, the engage screen and (with the debug view) a
+ * combat telemetry log.
+ */
 export class Hud {
   constructor(root) {
     this.root = root;
 
+    // ---- Vitals & score -------------------------------------------------------------------
+    const vitals = el('div', 'hud-vitals', root);
+    this.fighters = [this._fighterBlock(vitals, 'You', 'left'), null, null];
+    const round = el('div', 'hud-round', vitals);
+    this.roundLabel = el('div', 'hud-round-label', round, 'ROUND 1');
+    this.scoreLabel = el('div', 'hud-round-score', round, '0 — 0');
+    this.fighters[1] = this._fighterBlock(vitals, 'Partner', 'right');
+    this.callout = el('div', 'hud-callout', root);
+    this._calloutTimer = 0;
+    this.banner = el('div', 'hud-banner hidden', root);
+
     // ---- State panel ----------------------------------------------------------------------
     const panel = el('div', 'hud-panel hud-state', root);
     el('div', 'hud-title', panel, 'SWORDS');
-    el('div', 'hud-sub', panel, 'Step 1 · foundation');
+    el('div', 'hud-sub', panel, 'Step 2 · steel and flesh');
     this.rows = {};
     for (const [key, label] of [
       ['stance', 'Stance'],
@@ -48,6 +71,7 @@ export class Hud {
       ['tip', 'Tip speed'],
       ['body', 'Posture'],
       ['partner', 'Partner'],
+      ['mode', 'Practice'],
     ]) {
       const row = el('div', 'hud-row', panel);
       el('span', 'hud-label', row, label);
@@ -56,6 +80,7 @@ export class Hud {
     const bars = el('div', 'hud-bars', panel);
     this.chargeBar = this._bar(bars, 'Windup');
     this.effortBar = this._bar(bars, 'Effort');
+    this.modeHint = el('div', 'hud-mode-hint', panel, '');
 
     // ---- Guard pad ------------------------------------------------------------------------
     const padWrap = el('div', 'hud-pad', root);
@@ -72,6 +97,15 @@ export class Hud {
       el('kbd', null, row, k);
       el('span', null, row, v);
     }
+    const modes = el('div', 'hud-help-modes', this.help);
+    PRACTICE_MODES.forEach((m, i) => el('div', null, modes, `${i + 1} · ${m.label} — ${m.hint}`));
+
+    // ---- Telemetry (debug) ------------------------------------------------------------------
+    this.telemetry = el('div', 'hud-panel hud-telemetry hidden', root);
+    el('div', 'hud-help-title', this.telemetry, 'Combat telemetry');
+    this.telemetryLive = el('div', 'hud-telemetry-live', this.telemetry, '');
+    this.telemetryLog = el('div', 'hud-telemetry-log', this.telemetry);
+    this.lines = [];
 
     // ---- Engage overlay ---------------------------------------------------------------------
     this.overlay = el('div', 'hud-overlay', root);
@@ -79,12 +113,22 @@ export class Hud {
     el('div', 'hud-overlay-title', card, 'SWORDS');
     el('div', 'hud-overlay-text', card, 'Physics- and IK-driven longsword duelling');
     this.engageButton = el('button', 'hud-engage', card, 'Click to take up the sword');
-    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse · H toggles the controls');
+    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse · H toggles the controls · 1–6 practice modes');
 
     this.fps = el('div', 'hud-fps', root);
     this._fpsAccum = 0;
     this._fpsFrames = 0;
     this._textTimer = 0;
+  }
+
+  _fighterBlock(parent, name, side) {
+    const block = el('div', `hud-fighter hud-fighter-${side}`, parent);
+    el('div', 'hud-fighter-name', block, name);
+    const hp = el('div', 'hud-meter hud-meter-health', block);
+    const hpFill = el('div', 'hud-meter-fill', hp);
+    const st = el('div', 'hud-meter hud-meter-stamina', block);
+    const stFill = el('div', 'hud-meter-fill', st);
+    return { block, hpFill, stFill, st };
   }
 
   _bar(parent, label) {
@@ -102,7 +146,83 @@ export class Hud {
     this.help.classList.toggle('hidden');
   }
 
-  update(dt, { player, ai, intent }) {
+  setTelemetryVisible(visible) {
+    this.telemetry.classList.toggle('hidden', !visible);
+  }
+
+  /** Big transient message in the centre (rounds, K.O.). */
+  showBanner(text, seconds = 1.6) {
+    this.banner.textContent = text;
+    this.banner.classList.remove('hidden');
+    this._bannerTimer = seconds;
+  }
+
+  _say(text, tone = 'neutral', seconds = 1.3) {
+    this.callout.textContent = text;
+    this.callout.className = `hud-callout show tone-${tone}`;
+    this._calloutTimer = seconds;
+  }
+
+  _log(text) {
+    this.lines.unshift(text);
+    if (this.lines.length > 9) this.lines.length = 9;
+    this.telemetryLog.replaceChildren(...this.lines.map((l) => el('div', null, null, l)));
+  }
+
+  /** Turn simulation events into callouts and telemetry lines. */
+  onEvent(e, player) {
+    const name = (w) => (w === player ? 'You' : 'Partner');
+    switch (e.type) {
+      case 'clash': {
+        const who = name(e.defender);
+        this._log(
+          `CLASH ${e.speed.toFixed(1)} m/s · ${who} met it on the ${e.defenderContact} · leverage ${pct(e.leverage)} · edge ${pct(e.edgeAlignment)}` +
+            (e.double ? ' · double' : '') +
+            (e.hitstopMs ? ` · hitstop ${e.hitstopMs} ms` : ''),
+        );
+        if (e.double) this._say('CLASH', 'neutral');
+        else if (e.defender === player) this._say(`PARRIED · ${e.defenderContact} · leverage ${pct(e.leverage)}`, 'good');
+        else this._say(`PARRIED BY PARTNER · ${pct(e.leverage)}`, 'warn');
+        break;
+      }
+      case 'bind':
+        this._log('BIND — blades in sustained contact');
+        this._say('BIND', 'neutral', 0.9);
+        break;
+      case 'unbind':
+        this._log(`bind released after ${Math.round((e.ticks * 1000) / 120)} ms · ${e.control ? `${name(e.control)} held the centre` : 'centre even'}`);
+        break;
+      case 'hit':
+        this._log(
+          `HIT ${name(e.target)} · ${e.zone} · ${e.kind} ${e.speed.toFixed(1)} m/s · ${e.kind === 'thrust' ? 'point' : 'edge'} ${pct(e.alignment)} · ${e.damage.toFixed(0)} dmg${e.lethal ? ' · LETHAL' : ''}`,
+        );
+        if (e.target === player) this._say(`HIT TAKEN · ${e.zone}`, 'bad');
+        else this._say(`HIT · ${e.zone} · ${e.damage.toFixed(0)}`, 'good');
+        break;
+      case 'miss':
+        this._log(
+          `MISS ${name(e.attacker)} → ${name(e.target)} by ${cm(e.margin)} · ${e.reason}${e.zone ? ` (nearest: ${e.zone})` : ''}`,
+        );
+        if (e.target === player && e.reason !== 'out of distance' && e.margin < 0.35) this._say(`EVADED · ${e.reason} · ${cm(e.margin)}`, 'good');
+        break;
+      case 'broken':
+        this._log(`${name(e.who)} — posture broken`);
+        this._say(e.who === player ? 'POSTURE BROKEN' : 'PARTNER OFF BALANCE', e.who === player ? 'bad' : 'good');
+        break;
+      case 'ko':
+        this._log(`K.O. — ${e.winner ? `${name(e.winner)} win${e.winner === player ? '' : 's'}` : 'double'} round ${e.round}`);
+        this.showBanner(e.winner === player ? 'YOU WIN THE ROUND' : e.winner ? 'YOU FALL' : 'DOUBLE KILL', 2.4);
+        break;
+      case 'round':
+        this.showBanner(`ROUND ${e.number}`, 1.1);
+        break;
+      default:
+        break;
+    }
+  }
+
+  update(dt, { match, intent, debug }) {
+    const player = match.player;
     const ctl = player.controller;
 
     this._fpsAccum += dt;
@@ -113,23 +233,56 @@ export class Hud {
       this._fpsFrames = 0;
     }
 
+    // Vitals.
+    match.warriors.forEach((w, i) => {
+      const f = this.fighters[i];
+      f.hpFill.style.width = pct(w.vitals.health / 100);
+      f.stFill.style.width = pct(w.vitals.stamina / 100);
+      f.st.classList.toggle('broken', w.vitals.broken);
+      f.block.classList.toggle('down', w.down);
+    });
+    this.roundLabel.textContent = `ROUND ${match.roundNumber}`;
+    this.scoreLabel.textContent = `${match.score[0]} — ${match.score[1]}`;
+
+    this._calloutTimer -= dt;
+    if (this._calloutTimer <= 0) this.callout.classList.remove('show');
+    if (this._bannerTimer !== undefined) {
+      this._bannerTimer -= dt;
+      if (this._bannerTimer <= 0) this.banner.classList.add('hidden');
+    }
+
     this._textTimer -= dt;
     if (this._textTimer <= 0) {
       this._textTimer = 0.08;
-      this.rows.stance.textContent = ctl.stanceName;
+      this.rows.stance.textContent = player.down ? 'Down' : ctl.stanceName;
       const committed = ctl.committed ? ' · committed' : '';
-      this.rows.action.textContent = ctl.action.toUpperCase() + committed;
+      this.rows.action.textContent = (player.down ? 'DOWN' : ctl.action.toUpperCase()) + committed;
       this.rows.action.style.color = ACTION_COLORS[ctl.action];
       this.rows.tip.textContent = `${player.tipSpeed.toFixed(1)} m/s  (peak ${player.peakTipSpeed.toFixed(1)})`;
       const v = player.curr;
       this.rows.body.textContent =
         `crouch ${Math.round(v.crouch * 100)}% · lean ${(v.leanSide * 57.3).toFixed(0)}°/${(v.leanFwd * 57.3).toFixed(0)}°` +
         (intent.bodyMode ? ' · body' : '');
-      this.rows.partner.textContent = ai.enabled ? 'sparring' : 'paused';
+      this.rows.partner.textContent = match.ai.status;
+      const mode = PRACTICE_MODES.find((m) => m.id === match.ai.mode);
+      this.rows.mode.textContent = `${PRACTICE_MODES.indexOf(mode) + 1} · ${mode.label}`;
+      this.modeHint.textContent = `${mode.hint} · keys 1–6`;
+
+      if (debug) {
+        const bind = match.combat.bind;
+        const c = match.combat.lastContact;
+        const name = (w) => (w === player ? 'you' : 'partner');
+        this.telemetryLive.textContent =
+          (bind.active
+            ? `BIND ${Math.round((bind.ticks * 1000) / 120)} ms · centre: ${bind.control ? name(bind.control) : 'even'} · your leverage ${pct(bind.leverage)}`
+            : 'no bind') +
+          (c ? ` · last contact: your ${c.kindA} @${pct(c.sA)} vs ${c.kindB} @${pct(c.sB)}` : '') +
+          ` · tip ${player.tipSpeed.toFixed(1)} m/s`;
+      }
     }
     const charge = ctl.action === Action.CHAMBER ? ctl.charge : ctl.action === Action.STRIKE ? ctl.strike.charge : 0;
-    this.chargeBar.style.width = `${Math.round(charge * 100)}%`;
-    this.effortBar.style.width = `${Math.round(player.body.effort * 100)}%`;
+    this.chargeBar.style.width = pct(charge);
+    this.effortBar.style.width = pct(player.body.effort);
 
     this._drawPad(ctl, player);
   }
@@ -153,6 +306,18 @@ export class Hud {
     ctx.moveTo(c, c - r);
     ctx.lineTo(c, c + r);
     ctx.stroke();
+    // Beyond these lines a wide guard stands the blade up as a displacement.
+    ctx.setLineDash([size / 60, size / 60]);
+    ctx.strokeStyle = 'rgba(140,200,255,0.22)';
+    ctx.beginPath();
+    for (const s of [-1, 1]) {
+      const x = c + s * r * 0.35;
+      const h = Math.sqrt(1 - 0.35 * 0.35) * r;
+      ctx.moveTo(x, c - h);
+      ctx.lineTo(x, c + h);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
 
     // Guard position (dot grows with extension).
     const gx = c + ctl.guard.x * r;
@@ -186,7 +351,6 @@ export class Hud {
     };
 
     if (ctl.action === Action.CHAMBER) {
-      // Windup side, with the cut line it will follow and a charge ring.
       const d = ctl.chamberDir;
       arrow(c + d.x * r, c - d.y * r, c - d.x * r * 0.75, c + d.y * r * 0.75, 'rgba(255,207,90,0.85)', size / 60);
       ctx.strokeStyle = 'rgba(255,207,90,0.9)';

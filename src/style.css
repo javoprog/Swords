@@ -146,9 +146,11 @@ body {
 }
 
 .hud-help {
-  top: 16px;
+  top: 84px;
   right: 16px;
-  width: 360px;
+  width: 340px;
+  max-height: calc(100vh - 300px);
+  overflow: hidden;
   padding: 12px 14px;
   font-size: 12px;
 }
@@ -242,12 +244,211 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 760px) {
+/* ---- Vitals & score ------------------------------------------------------------------- */
+
+.hud-vitals {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: 210px auto 210px;
+  align-items: start;
+  gap: 14px;
+}
+
+.hud-fighter-name {
+  font-size: 10.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin-bottom: 4px;
+}
+
+.hud-fighter-right {
+  text-align: right;
+}
+
+.hud-meter {
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(18, 17, 16, 0.55);
+  border: 1px solid rgba(236, 231, 218, 0.12);
+  overflow: hidden;
+  display: flex;
+}
+
+.hud-meter + .hud-meter {
+  margin-top: 4px;
+  height: 4px;
+}
+
+.hud-fighter-right .hud-meter {
+  justify-content: flex-end;
+}
+
+.hud-meter-fill {
+  height: 100%;
+  width: 100%;
+  transition: width 120ms ease-out;
+}
+
+.hud-fighter-left .hud-meter-health .hud-meter-fill {
+  background: linear-gradient(90deg, #7d241d, #c0473a);
+}
+
+.hud-fighter-right .hud-meter-health .hud-meter-fill {
+  background: linear-gradient(270deg, #1f3a6e, #4a78c4);
+}
+
+.hud-meter-stamina .hud-meter-fill {
+  background: var(--gold);
+}
+
+.hud-meter-stamina.broken .hud-meter-fill {
+  background: #ff5a4a;
+  animation: hud-pulse 0.35s ease-in-out infinite alternate;
+}
+
+.hud-fighter.down {
+  opacity: 0.45;
+}
+
+@keyframes hud-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.hud-round {
+  text-align: center;
+  padding-top: 1px;
+}
+
+.hud-round-label {
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: var(--ink-dim);
+}
+
+.hud-round-score {
+  font-family: var(--serif);
+  font-size: 19px;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-callout {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-4px);
+  font-size: 12.5px;
+  letter-spacing: 0.16em;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(18, 17, 16, 0.5);
+  opacity: 0;
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+  white-space: nowrap;
+}
+
+.hud-callout.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.hud-callout.tone-good {
+  color: #9be3a8;
+}
+
+.hud-callout.tone-bad {
+  color: #ff8a7a;
+}
+
+.hud-callout.tone-warn {
+  color: #ffcf5a;
+}
+
+.hud-callout.tone-neutral {
+  color: var(--ink);
+}
+
+.hud-banner {
+  position: absolute;
+  top: 36%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-family: var(--serif);
+  font-size: clamp(26px, 4.5vw, 46px);
+  letter-spacing: 0.3em;
+  color: var(--gold);
+  text-shadow: 0 2px 22px rgba(0, 0, 0, 0.65);
+  white-space: nowrap;
+}
+
+.hud-mode-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--ink-dim);
+  line-height: 1.35;
+}
+
+.hud-help-modes {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--panel-edge);
+  font-size: 11px;
+  color: var(--ink-dim);
+  line-height: 1.5;
+}
+
+/* ---- Telemetry (debug) ------------------------------------------------------------------ */
+
+.hud-telemetry {
+  right: 16px;
+  bottom: 30px;
+  width: 430px;
+  padding: 10px 12px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.hud-telemetry-live {
+  color: var(--gold);
+  margin-bottom: 6px;
+}
+
+.hud-telemetry-log div:first-child {
+  color: var(--ink);
+}
+
+.hud-telemetry-log div {
+  color: var(--ink-dim);
+}
+
+@media (max-width: 1100px) {
   .hud-help {
     display: none;
   }
+}
+
+@media (max-width: 760px) {
   .hud-state {
+    display: none;
+  }
+  .hud-vitals {
+    grid-template-columns: 120px auto 120px;
+  }
+  .hud-telemetry {
     width: auto;
-    right: 16px;
+    left: 16px;
   }
 }

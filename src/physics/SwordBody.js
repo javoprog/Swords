@@ -81,6 +81,9 @@ export class SwordBody {
 
     this.position = new Vector3();
     this.quaternion = new Quaternion();
+    /** Pose at the start of the current tick — the swept collision tests run prev → curr. */
+    this.prevPosition = new Vector3();
+    this.prevQuaternion = new Quaternion();
     this.velocity = new Vector3();
     this.angularVelocity = new Vector3();
     this.acceleration = new Vector3();
@@ -104,11 +107,18 @@ export class SwordBody {
 
     /** Force utilisation 0..1 of the last step (how hard the arms are working). */
     this.effort = 0;
+    /** Fatigue multiplier on muscle force and torque (1 = fresh). */
+    this.strength = 1;
+    /** 0..0.85: momentary loss of control after the blade is knocked (decays quickly). */
+    this.disruption = 0;
   }
 
   teleport(position, quaternion) {
     this.position.copy(position);
     this.quaternion.copy(quaternion).normalize();
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+    this.disruption = 0;
     this.velocity.set(0, 0, 0);
     this.angularVelocity.set(0, 0, 0);
     this.target.position.copy(position);
@@ -142,17 +152,30 @@ export class SwordBody {
     Object.assign(this.gainsTarget, gains);
   }
 
+  /** Knock the arms' control of the blade (0..1); recovers within a few tenths of a second. */
+  disrupt(amount) {
+    this.disruption = Math.min(0.85, Math.max(this.disruption, amount));
+  }
+
   step(dt) {
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+
     const g = this.gains;
     const gt = this.gainsTarget;
     const blend = damp(this.gainBlendRate, dt);
     for (const key in gt) g[key] += (gt[key] - g[key]) * blend;
+    this.disruption = Math.max(0, this.disruption - dt * 2.6);
+    const control = this.strength * (1 - this.disruption);
+    const maxForce = g.maxForce * control;
+    const maxTorque = g.maxTorque * control;
+    const freqScale = 1 - 0.45 * this.disruption;
 
     const m = this.mass;
     const t = this.target;
 
     // ---- Linear: F = k(x* − x) + c(v* − v), muscles carry part of the weight. ----
-    const wl = 2 * Math.PI * g.linFreq;
+    const wl = 2 * Math.PI * g.linFreq * freqScale;
     const kl = m * wl * wl;
     const cl = 2 * g.linDamp * m * wl;
     _force.subVectors(t.position, this.position).multiplyScalar(kl);
@@ -160,8 +183,8 @@ export class SwordBody {
     _force.add(_tmp);
     _force.y += m * GRAVITY * this.gravityCompensation;
     const fLen = _force.length();
-    this.effort = Math.min(1, fLen / g.maxForce);
-    if (fLen > g.maxForce) _force.multiplyScalar(g.maxForce / fLen);
+    this.effort = Math.min(1, fLen / Math.max(1e-6, maxForce));
+    if (fLen > maxForce) _force.multiplyScalar(maxForce / fLen);
 
     this.acceleration.copy(_force).multiplyScalar(1 / m);
     this.acceleration.y -= GRAVITY;
@@ -169,7 +192,7 @@ export class SwordBody {
     this.position.addScaledVector(this.velocity, dt);
 
     // ---- Angular: desired acceleration, then limited by the torque the arms can make. ----
-    const wa = 2 * Math.PI * g.angFreq;
+    const wa = 2 * Math.PI * g.angFreq * freqScale;
     rotationError(this.quaternion, t.quaternion, _err);
     _alpha.copy(_err).multiplyScalar(wa * wa);
     _tmp.subVectors(t.angularVelocity, this.angularVelocity).multiplyScalar(2 * g.angDamp * wa);
@@ -179,7 +202,7 @@ export class SwordBody {
     _qa.copy(this.quaternion).invert();
     _local.copy(_alpha).applyQuaternion(_qa).multiply(this.inertia);
     const tauLen = _local.length();
-    if (tauLen > g.maxTorque) _alpha.multiplyScalar(g.maxTorque / tauLen);
+    if (tauLen > maxTorque) _alpha.multiplyScalar(maxTorque / Math.max(1e-9, tauLen));
 
     // Uncompensated share of the blade's weight acting about the grip.
     _r.copy(this.com).applyQuaternion(this.quaternion);
@@ -205,6 +228,49 @@ export class SwordBody {
       const vn = this.velocity.dot(_tmp);
       if (vn < 0) this.velocity.addScaledVector(_tmp, -vn);
     }
+  }
+
+  /** Move without touching velocity (contact separation). */
+  translate(delta) {
+    this.position.add(delta);
+  }
+
+  /** Pose at normalised time t of the current tick (exact rigid motion prev → curr). */
+  poseAt(t, outPos, outQuat) {
+    outPos.lerpVectors(this.prevPosition, this.position, t);
+    outQuat.slerpQuaternions(this.prevQuaternion, this.quaternion, t);
+  }
+
+  /** Move the body back to time t of this tick — used to stop at the time of impact. */
+  rewind(t) {
+    if (t >= 1) return;
+    this.poseAt(t, _tmp, _qb);
+    this.position.copy(_tmp);
+    this.quaternion.copy(_qb);
+  }
+
+  /** out = I⁻¹ · v with the inertia tensor in world space. */
+  applyInverseInertia(v, out) {
+    _qa.copy(this.quaternion).invert();
+    return out.copy(v).applyQuaternion(_qa).divide(this.inertia).applyQuaternion(this.quaternion);
+  }
+
+  /** Effective inverse mass felt by an impulse along unit `normal` at a world point. */
+  inverseMassAt(point, normal) {
+    _r.subVectors(point, this.position);
+    _tau.crossVectors(_r, normal);
+    this.applyInverseInertia(_tau, _local);
+    _tmp.crossVectors(_local, _r);
+    return 1 / this.mass + _tmp.dot(normal);
+  }
+
+  /** Apply an impulse (N·s, world) at a world point. */
+  applyImpulse(point, impulse) {
+    this.velocity.addScaledVector(impulse, 1 / this.mass);
+    _r.subVectors(point, this.position);
+    _tau.crossVectors(_r, impulse);
+    this.applyInverseInertia(_tau, _local);
+    this.angularVelocity.add(_local);
   }
 
   pointWorld(localPoint, out) {
