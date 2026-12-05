@@ -39,6 +39,9 @@ export const BODY = Object.freeze({
   forearm: 0.27,
 });
 
+/** Render layer for parts a helmet-mounted lens must not see (its own helm and neck). */
+export const FIRST_PERSON_HIDDEN_LAYER = 2;
+
 export const ARM_REACH = BODY.upperArm + BODY.forearm;
 export const LEG_REACH = BODY.thigh + BODY.shin;
 const MAX_PROTRACTION = 0.045; // how far the shoulder girdle can slide toward a far target
@@ -177,6 +180,16 @@ export class WarriorRig {
       part(leg.shin, new IcosahedronGeometry(0.06, 0), m.armor, 0, 0, 0.022);
       part(leg.shin, new CylinderGeometry(0.044, 0.056, sh - 0.03, 7), m.armor, 0, sh / 2, 0);
       part(leg.foot, new BoxGeometry(0.1, 0.075, 0.26), m.darkArmor, 0, -0.04, -0.065);
+    }
+  }
+
+  /**
+   * Move the helm and neck to a layer the first-person camera does not render (they still
+   * cast shadows when the shadow camera enables that layer).
+   */
+  hideFromFirstPerson(layer = FIRST_PERSON_HIDDEN_LAYER) {
+    for (const bone of [this.head, this.neck]) {
+      for (const child of bone.children) if (child.isMesh) child.layers.set(layer);
     }
   }
 

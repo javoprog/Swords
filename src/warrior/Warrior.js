@@ -225,6 +225,9 @@ export class Warrior {
     // ---- Feet ------------------------------------------------------------------------
     this.footwork.update(dt, p.rootPos, p.yaw, this.velocity, p.crouch);
     this.footwork.writeTo(p);
+    for (const foot of this.footwork.landed) {
+      this.events.push({ type: 'step', who: this, foot, speed: Math.hypot(this.velocity.x, this.velocity.z) });
+    }
 
     // ---- Sword: torso FK → shoulder anchor → target → muscles → constraints -----------
     this.rig.applyTorso(p);

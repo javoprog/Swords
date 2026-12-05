@@ -15,6 +15,8 @@ const CONTROLS = [
   ['Space + mouse', 'Lean the torso freely — pull back to void a thrust'],
   ['C (hold)', 'Crouch under high cuts · Shift + wheel sets stance depth'],
   ['1 – 6', 'Practice mode for the partner'],
+  ['V', 'Camera: bodycam → over-the-shoulder → free orbit (arrows, −/=)'],
+  ['B', 'Bodycam optics / comfort panel (frees the mouse for the sliders)'],
   ['R · H · `', 'Restart match · this help · debug view + telemetry'],
   ['Gamepad', 'LS move · RS guard / windup side · RT strike · B feint · X thrust · LT crouch · LB/RB lean'],
 ];
@@ -63,7 +65,7 @@ export class Hud {
     // ---- State panel ----------------------------------------------------------------------
     const panel = el('div', 'hud-panel hud-state', root);
     el('div', 'hud-title', panel, 'SWORDS');
-    el('div', 'hud-sub', panel, 'Step 2 · steel and flesh');
+    el('div', 'hud-sub', panel, 'Step 3 · bodycam');
     this.rows = {};
     for (const [key, label] of [
       ['stance', 'Stance'],
@@ -113,7 +115,7 @@ export class Hud {
     el('div', 'hud-overlay-title', card, 'SWORDS');
     el('div', 'hud-overlay-text', card, 'Physics- and IK-driven longsword duelling');
     this.engageButton = el('button', 'hud-engage', card, 'Click to take up the sword');
-    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse · H toggles the controls · 1–6 practice modes');
+    el('div', 'hud-overlay-hint', card, 'Esc releases the mouse · H controls · V camera · B optics · 1–6 practice modes');
 
     this.fps = el('div', 'hud-fps', root);
     this._fpsAccum = 0;
@@ -138,12 +140,13 @@ export class Hud {
     return el('div', 'hud-bar-fill', track);
   }
 
-  setLocked(locked) {
-    this.overlay.classList.toggle('hidden', locked);
+  /** Engage screen shows whenever the mouse is free — except while a panel needs it. */
+  setLocked(locked, suppressOverlay = false) {
+    this.overlay.classList.toggle('hidden', locked || suppressOverlay);
   }
 
-  toggleHelp() {
-    this.help.classList.toggle('hidden');
+  toggleHelp(force) {
+    this.help.classList.toggle('hidden', force === undefined ? undefined : !force);
   }
 
   setTelemetryVisible(visible) {

@@ -39,6 +39,8 @@ export class Footwork {
   constructor() {
     this.feet = [createFoot(), createFoot()];
     this.bob = 0;
+    /** Feet that touched down during the last update (for footfall effects). */
+    this.landed = [];
   }
 
   /** World-space home of foot `i`; returns the home yaw. */
@@ -72,6 +74,7 @@ export class Footwork {
 
     // Advance steps in flight. Their landing spot keeps tracking the body.
     this.bob = 0;
+    this.landed.length = 0;
     this.feet.forEach((f, i) => {
       if (!f.stepping) return;
       f.toYaw = this.home(i, rootPos, yaw, crouch, _lead, f.to);
@@ -85,6 +88,7 @@ export class Footwork {
       f.pitch = -Math.sin(2 * Math.PI * t) * 0.28;
       this.bob -= Math.sin(Math.PI * t) * 0.014;
       if (f.t >= 1) {
+        this.landed.push(i);
         f.stepping = false;
         f.pos.copy(f.to);
         f.yaw = f.toYaw;

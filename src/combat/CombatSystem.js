@@ -493,6 +493,7 @@ export class CombatSystem {
       point,
       zone: bestBox.zone,
       box: bestBox.name,
+      direction,
       kind: strike.kind,
       speed,
       alignment: strike.alignment,

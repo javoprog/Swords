@@ -132,9 +132,9 @@ export class Particles {
     scene.add(this.sparks.points, this.dust.points);
   }
 
-  setViewportHeight(px) {
-    // World-size → pixels for a 55° vertical field of view.
-    const scale = px / (2 * Math.tan((55 * Math.PI) / 360));
+  /** World-size → pixels for the current drawing-buffer height and vertical FOV. */
+  setProjection(px, fovDeg = 55) {
+    const scale = px / (2 * Math.tan((fovDeg * Math.PI) / 360));
     this.sparks.material.uniforms.scale.value = scale;
     this.dust.material.uniforms.scale.value = scale;
   }
