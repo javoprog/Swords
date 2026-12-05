@@ -2,12 +2,22 @@ import {
   BoxGeometry,
   BufferGeometry,
   CylinderGeometry,
+  Euler,
   Float32BufferAttribute,
   Group,
+  Matrix4,
   Mesh,
   MeshStandardMaterial,
+  Quaternion,
   Vector3,
 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const _m = new Matrix4();
+const _q = new Quaternion();
+const _e = new Euler();
+const _one = new Vector3(1, 1, 1);
+const _at = new Vector3();
 
 /**
  * Longsword geometry (metres) in the sword frame: origin at the grip centre, +Y toward the
@@ -107,13 +117,13 @@ export class Longsword {
     const fullerMat = new MeshStandardMaterial({ color: 0x7f868e, metalness: 0.9, roughness: 0.3 });
     this.materials = [steel, darkSteel, leather, fullerMat];
 
+    // Parts are merged per material: four draws per sword instead of ten.
+    const parts = new Map();
     const add = (geometry, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
-      const mesh = new Mesh(geometry, material);
-      mesh.position.set(x, y, z);
-      mesh.rotation.set(rx, ry, rz);
-      mesh.castShadow = true;
-      this.object.add(mesh);
-      return mesh;
+      _m.compose(_at.set(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz)), _one);
+      const g = geometry.clone().applyMatrix4(_m);
+      if (!parts.has(material)) parts.set(material, []);
+      parts.get(material).push(g.index ? g.toNonIndexed() : g);
     };
 
     add(createBladeGeometry(), steel);
@@ -136,6 +146,12 @@ export class Longsword {
     add(new CylinderGeometry(0.0155, 0.017, SWORD.gripHalf * 2, 8), leather);
     add(new CylinderGeometry(0.034, 0.034, 0.026, 12), darkSteel, 0, SWORD.pommelY, 0, Math.PI / 2, 0, 0);
     add(new CylinderGeometry(0.007, 0.009, 0.014, 6), darkSteel, 0, SWORD.pommelY - 0.038, 0);
+
+    for (const [material, list] of parts) {
+      const mesh = new Mesh(list.length === 1 ? list[0] : mergeGeometries(list, false), material);
+      mesh.castShadow = true;
+      this.object.add(mesh);
+    }
   }
 
   /** Wireframe twin, used by the debug view to show the target pose the muscles chase. */

@@ -1,8 +1,10 @@
 /**
- * Raw device state: keyboard, pointer-locked mouse and the standard-mapping gamepad.
+ * Raw device state: keyboard, pointer-locked mouse and up to four standard-mapping
+ * gamepads (one per local player).
  *
- * Deltas and button edges accumulate until `consume()` drains them. The simulation calls
- * `consume()` once per fixed tick, so nothing is lost when a frame runs zero ticks and
+ * Deltas and button edges accumulate until they are drained: `consume()` for keyboard and
+ * mouse, `consumePad()` for a pad's edges. The simulation drains once per fixed tick, so
+ * nothing is lost when a frame runs zero ticks (or a hitstop tick samples nobody) and
  * nothing is double-counted when it runs several.
  */
 
@@ -13,6 +15,20 @@ const GAME_KEYS = new Set([
 ]);
 
 const GP_BUTTONS = 17;
+const MAX_PADS = 4;
+
+function createPadState() {
+  return {
+    connected: false,
+    /** Moved a stick or pressed something since the last drain. */
+    active: false,
+    axes: [0, 0, 0, 0],
+    lt: 0,
+    rt: 0,
+    buttons: new Array(GP_BUTTONS).fill(false),
+    edges: new Array(GP_BUTTONS).fill(false),
+  };
+}
 
 export class Input {
   constructor(element) {
@@ -26,14 +42,8 @@ export class Input {
     this.wheel = 0;
     this.locked = false;
     this.lastDevice = 'mouse';
-    this.gamepad = {
-      connected: false,
-      axes: [0, 0, 0, 0],
-      lt: 0,
-      rt: 0,
-      buttons: new Array(GP_BUTTONS).fill(false),
-      edges: new Array(GP_BUTTONS).fill(false),
-    };
+    /** Connected pads in connection order: pads[0] is the first player's, pads[1] the second's. */
+    this.pads = Array.from({ length: MAX_PADS }, createPadState);
     this._keyHandlers = new Map();
     this._lockHandlers = [];
 
@@ -153,37 +163,58 @@ export class Input {
     for (const handler of this._lockHandlers) handler(this.locked);
   }
 
-  _pollGamepad() {
-    const gp = this.gamepad;
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    let pad = null;
-    for (const p of pads) {
-      if (p && p.connected) {
-        pad = p;
-        break;
+  /** The first pad (kept for single-player callers). */
+  get gamepad() {
+    return this.pads[0];
+  }
+
+  get padCount() {
+    return this.pads.filter((p) => p.connected).length;
+  }
+
+  /**
+   * Read every connected pad. Call once per frame (or tick); button edges stay latched
+   * until the pad's owner drains them with consumePad().
+   */
+  pollPads() {
+    const raw = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    let slot = 0;
+    for (const pad of raw) {
+      if (!pad || !pad.connected || slot >= MAX_PADS) continue;
+      const gp = this.pads[slot++];
+      gp.connected = true;
+      for (let i = 0; i < 4; i++) gp.axes[i] = pad.axes[i] ?? 0;
+      gp.lt = pad.buttons[6]?.value ?? 0;
+      gp.rt = pad.buttons[7]?.value ?? 0;
+      let active = Math.hypot(gp.axes[0], gp.axes[1]) > 0.3 || Math.hypot(gp.axes[2], gp.axes[3]) > 0.3;
+      for (let i = 0; i < GP_BUTTONS; i++) {
+        const down = !!pad.buttons[i]?.pressed;
+        if (down && !gp.buttons[i]) gp.edges[i] = true;
+        gp.buttons[i] = down;
+        if (down) active = true;
+      }
+      if (active) {
+        gp.active = true;
+        if (slot === 1) this.lastDevice = 'gamepad';
       }
     }
-    gp.connected = !!pad;
-    if (!pad) {
+    for (; slot < MAX_PADS; slot++) {
+      const gp = this.pads[slot];
+      gp.connected = false;
+      gp.active = false;
       gp.edges.fill(false);
-      return;
+      gp.buttons.fill(false);
     }
-    for (let i = 0; i < 4; i++) gp.axes[i] = pad.axes[i] ?? 0;
-    gp.lt = pad.buttons[6]?.value ?? 0;
-    gp.rt = pad.buttons[7]?.value ?? 0;
-    let active = Math.hypot(gp.axes[0], gp.axes[1]) > 0.3 || Math.hypot(gp.axes[2], gp.axes[3]) > 0.3;
-    for (let i = 0; i < GP_BUTTONS; i++) {
-      const down = !!pad.buttons[i]?.pressed;
-      gp.edges[i] = down && !gp.buttons[i];
-      gp.buttons[i] = down;
-      if (down) active = true;
-    }
-    if (active) this.lastDevice = 'gamepad';
+  }
+
+  /** Clear a pad's latched edges once its owner has read them. */
+  consumePad(gp) {
+    gp.edges.fill(false);
+    gp.active = false;
   }
 
   /** Drain everything accumulated since the previous call. Called once per simulation tick. */
   consume(out) {
-    this._pollGamepad();
     out.dx = this.dx;
     out.dy = this.dy;
     out.wheel = this.wheel;

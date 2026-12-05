@@ -2,6 +2,8 @@ import { Quaternion, Vector3 } from 'three';
 import { damp } from '../math/util.js';
 
 const GRAVITY = 9.81;
+const MAX_SPEED = 40; // m/s at the grip
+const MAX_SPIN = 60; // rad/s
 
 const _qa = new Quaternion();
 const _qb = new Quaternion();
@@ -214,6 +216,24 @@ export class SwordBody {
     this.angularAcceleration.copy(_alpha);
     this.angularVelocity.addScaledVector(_alpha, dt);
     integrateQuaternion(this.quaternion, this.angularVelocity, dt);
+    this._guard();
+  }
+
+  /**
+   * Safety net: no state may go non-finite or run away. Far beyond anything a human
+   * arm produces (a full cut peaks near 23 m/s at the tip), so it never shapes real play.
+   */
+  _guard() {
+    if (this.velocity.length() > MAX_SPEED) this.velocity.setLength(MAX_SPEED);
+    if (this.angularVelocity.length() > MAX_SPIN) this.angularVelocity.setLength(MAX_SPIN);
+    const p = this.position;
+    const q = this.quaternion;
+    if (!Number.isFinite(p.x + p.y + p.z + q.x + q.y + q.z + q.w + this.velocity.x + this.angularVelocity.x)) {
+      p.copy(this.prevPosition);
+      q.copy(this.prevQuaternion);
+      this.velocity.set(0, 0, 0);
+      this.angularVelocity.set(0, 0, 0);
+    }
   }
 
   /**
@@ -228,6 +248,17 @@ export class SwordBody {
       const vn = this.velocity.dot(_tmp);
       if (vn < 0) this.velocity.addScaledVector(_tmp, -vn);
     }
+  }
+
+  /**
+   * Position-based rotational correction about the grip: turn the body by `angle` about
+   * unit `axis` and remove any spin that would turn it straight back.
+   */
+  applyRotationCorrection(axis, angle) {
+    _qa.setFromAxisAngle(axis, angle);
+    this.quaternion.premultiply(_qa).normalize();
+    const w = this.angularVelocity.dot(axis);
+    if (w < 0) this.angularVelocity.addScaledVector(axis, -w);
   }
 
   /** Move without touching velocity (contact separation). */

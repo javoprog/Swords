@@ -1,5 +1,6 @@
 import { Quaternion, Vector3 } from 'three';
 import { Hitboxes } from '../combat/Hitboxes.js';
+import { closestSegmentSegment, createClosest } from '../physics/collision.js';
 import { Vitals } from '../combat/Vitals.js';
 import { JointSpring, Spring } from '../math/springs.js';
 import { clamp, wrapAngle } from '../math/util.js';
@@ -431,6 +432,9 @@ export class Warrior {
         body.pointWorld(point, _grip);
         if (_grip.y < GROUND_CLEARANCE) body.applyCorrection(_delta.set(0, GROUND_CLEARANCE - _grip.y, 0));
       }
+
+      // Your own blade does not pass through your own body.
+      for (const box of this.hitboxes.boxes) if (SELF_ZONES.has(box.zone)) this._keepBladeOut(box);
     }
   }
 
@@ -441,3 +445,40 @@ export class Warrior {
     if (len > HAND_REACH) this.body.applyCorrection(_delta.multiplyScalar((HAND_REACH - len) / len));
   }
 }
+
+const SELF_ZONES = new Set(['head', 'neck', 'torso', 'abdomen', 'pelvis', 'thigh', 'shin']);
+const SELF_MARGIN = 0.016; // blade half-width plus a little air
+const BLADE_START = new Vector3(0, 0.135, 0);
+const _a = new Vector3();
+const _b = new Vector3();
+const _c = new Vector3();
+const _arm = new Vector3();
+const _closest = createClosest();
+
+/**
+ * Push the blade out of one of its owner's own capsules. Contacts out along the blade
+ * turn the sword about the hands (as a wrist would); contacts near the hilt move it.
+ */
+Warrior.prototype._keepBladeOut = function keepBladeOut(box) {
+  const body = this.body;
+  body.pointWorld(BLADE_START, _a);
+  body.pointWorld(SWORD_POINTS.tip, _b);
+  const d2 = closestSegmentSegment(_a, _b, box.currA, box.currB, _closest);
+  const reach = box.r + SELF_MARGIN;
+  if (d2 >= reach * reach) return;
+  const d = Math.sqrt(d2);
+  if (d > 1e-6) _c.subVectors(_closest.c1, _closest.c2).multiplyScalar(1 / d);
+  else _c.subVectors(body.position, _closest.c2).normalize();
+  const pen = reach - d;
+  _arm.subVectors(_closest.c1, body.position);
+  const lever = _arm.length();
+  if (lever > 0.2) {
+    _delta.crossVectors(_arm, _c);
+    const len = _delta.length();
+    if (len > 1e-6) {
+      body.applyRotationCorrection(_delta.multiplyScalar(1 / len), pen / lever);
+      return;
+    }
+  }
+  body.applyCorrection(_delta.copy(_c).multiplyScalar(pen));
+};

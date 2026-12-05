@@ -7,15 +7,30 @@ const MOUSE_LEAN_SENSITIVITY = 0.0042;
 const WHEEL_EXTENSION = 0.0011; // extension per wheel pixel (≈0.11 per notch)
 const WHEEL_STANCE = 0.0006;
 
+const NO_PAD = Object.freeze({ connected: false, active: false, axes: [0, 0, 0, 0], lt: 0, rt: 0, buttons: [], edges: [] });
+const NO_FRAME = Object.freeze({
+  dx: 0,
+  dy: 0,
+  wheel: 0,
+  buttons: Object.freeze([false, false, false]),
+  buttonEdges: Object.freeze([false, false, false]),
+  keyEdges: new Set(),
+});
+
 /**
  * Turns raw keyboard / mouse / gamepad state into a WarriorIntent.
  *
  * Everything is analog: the mouse places the hands continuously, leaning and crouching
  * ramp smoothly instead of snapping, and a gamepad maps its sticks and triggers directly.
+ *
+ * One instance per local player: the first reads keyboard + mouse and (usually) the first
+ * pad; a second player in local 2P reads only their own pad (`keyboardMouse: false`).
  */
 export class PlayerIntent {
-  constructor(input) {
+  constructor(input, { keyboardMouse = true, pad = () => input.pads[0] } = {}) {
     this.input = input;
+    this.keyboardMouse = keyboardMouse;
+    this.padSource = pad;
     this.intent = createIntent();
     this.frame = {};
     this.lean = new Vector2();
@@ -26,11 +41,11 @@ export class PlayerIntent {
 
   sample(dt) {
     const input = this.input;
-    const f = input.consume(this.frame);
+    const f = this.keyboardMouse ? input.consume(this.frame) : NO_FRAME;
     const it = this.intent;
-    const gp = input.gamepad;
-    const key = (code) => input.isDown(code);
-    const usingPad = gp.connected && input.lastDevice === 'gamepad';
+    const gp = this.padSource() ?? NO_PAD;
+    const key = this.keyboardMouse ? (code) => input.isDown(code) : () => false;
+    const usingPad = gp.connected && (!this.keyboardMouse || input.lastDevice === 'gamepad');
 
     // --- Footwork -------------------------------------------------------------------
     let mx = (key('KeyD') ? 1 : 0) - (key('KeyA') ? 1 : 0);
@@ -95,6 +110,7 @@ export class PlayerIntent {
       it.guardAbs.set(deadZone(gp.axes[2], 0.12), -deadZone(gp.axes[3], 0.12));
       clampToDisc(it.guardAbs);
     }
+    if (gp.connected) input.consumePad(gp);
     return it;
   }
 }

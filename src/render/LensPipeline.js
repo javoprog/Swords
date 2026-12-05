@@ -16,7 +16,7 @@ import {
 import { BLUR, shutterScale } from './opticsMath.js';
 
 /**
- * Bodycam post-processing pipeline (custom passes on WebGLRenderTargets):
+ * First-person lens post-processing pipeline (custom passes on WebGLRenderTargets):
  *
  *   1. scene      → HDR target (half float, 4× MSAA, linear — no tone mapping yet)
  *   2. velocity   → per-object + camera screen-space motion and view depth, with the
@@ -325,13 +325,15 @@ const LENS_FRAGMENT = /* glsl */ `
 
 const CLEAR_VELOCITY = new Color(0, 0, 10000);
 
-export class BodycamPipeline {
+export class LensPipeline {
   static isSupported(renderer) {
     const ext = renderer.extensions;
     return ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float');
   }
 
   constructor(renderer, settings) {
+    /** Optional FrameProfiler: per-pass timings for the debug telemetry. */
+    this.profiler = null;
     this.renderer = renderer;
     this.settings = settings;
     this.width = 1;
@@ -456,7 +458,7 @@ export class BodycamPipeline {
   }
 
   /**
-   * lens: true applies the bodycam optics (distortion, aberration, grain); inspection
+   * lens: true applies the first-person optics (distortion, aberration, grain); inspection
    * views pass false and get motion blur, exposure and grading through a clean lens.
    */
   render(scene, camera, frameDt, { trauma = 0, lens = true } = {}) {
@@ -465,22 +467,31 @@ export class BodycamPipeline {
     this.frame++;
     this.time += frameDt;
 
+    const prof = this.profiler;
+
     // 1. Scene → HDR.
+    prof?.begin('scene');
     r.shadowMap.needsUpdate = true;
     r.setRenderTarget(this.sceneRT);
     r.render(scene, camera);
     r.shadowMap.needsUpdate = false;
+    prof?.end('scene');
 
     let color = this.sceneRT.texture;
     const blurOn = s.motionBlur > 0.001;
     if (blurOn) {
+      prof?.begin('velocity');
       this._velocity(scene, camera, frameDt);
+      prof?.end('velocity');
+      prof?.begin('blur');
       color = this._reconstruct(color);
+      prof?.end('blur');
     } else {
       this._hasHistory = false;
     }
 
     // 6. Metering and adaptation (on the unblurred image).
+    prof?.begin('exposure');
     this.lumaPass.material.uniforms.tColor.value = this.sceneRT.texture;
     this.lumaPass.render(r, this.lumaRT);
     this.averagePass.render(r, this.avgRT);
@@ -493,8 +504,10 @@ export class BodycamPipeline {
     this.adaptPass.render(r, next);
     this._adaptIndex = 1 - this._adaptIndex;
     this._lumaInitialised = true;
+    prof?.end('exposure');
 
     // 7. Lens → screen.
+    prof?.begin('lens');
     const lu = this.lensPass.material.uniforms;
     lu.tColor.value = color;
     lu.tLuminance.value = next.texture;
@@ -510,6 +523,7 @@ export class BodycamPipeline {
     lu.time.value = this.time;
     lu.size.value.set(this.width, this.height);
     this.lensPass.render(r, null);
+    prof?.end('lens');
   }
 
   _velocity(scene, camera, frameDt) {

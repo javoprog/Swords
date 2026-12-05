@@ -1,8 +1,8 @@
 import { Vector2, Vector4 } from 'three';
 
 /**
- * The maths behind the bodycam pipeline, in plain JavaScript. Each shader in
- * BodycamPipeline.js implements exactly these formulas (marked "mirrors …"); the tests
+ * The maths behind the first-person lens pipeline, in plain JavaScript. Each shader in
+ * LensPipeline.js implements exactly these formulas (marked "mirrors …"); the tests
  * exercise them here, where they can be checked without a GPU.
  */
 
@@ -39,7 +39,7 @@ export function blurResponse(lengthPx, deadzone, maxStreak, knee) {
 
 /** Readability constants at 1080 lines (scaled with the render height). */
 export const BLUR = Object.freeze({
-  shutter: 1 / 90, // s — a bodycam-like exposure, independent of display refresh
+  shutter: 1 / 90, // s — a body-worn-camera-like exposure, independent of display refresh
   deadzone: 2, // px
   knee: 70, // px
   maxStreak: 56, // px (blur radius = half of it)
@@ -70,6 +70,16 @@ export function barrelSourceUV(u, v, aspect, k1, k2, out = new Vector2()) {
   const fmax = 1 + k1 * rmax2 + k2 * rmax2 * rmax2;
   const f = (1 + k1 * r2 + k2 * r2 * r2) / fmax;
   return out.set((px * f) / aspect + 0.5, py * f + 0.5);
+}
+
+/**
+ * Share of the source the lens keeps at the horizontal edge midpoint (≤ 1): the factor by
+ * which barrel distortion with clean corners narrows the horizontal field of view.
+ */
+export function barrelEdgeScale(aspect, k1, k2) {
+  const r2 = (0.5 * aspect) ** 2;
+  const rmax2 = r2 + 0.25;
+  return (1 + k1 * r2 + k2 * r2 * r2) / (1 + k1 * rmax2 + k2 * rmax2 * rmax2);
 }
 
 /**

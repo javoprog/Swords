@@ -55,6 +55,9 @@ const _local = new Vector3();
 const _vel = new Vector3();
 const _invQ = new Quaternion();
 const _closest = createClosest();
+const _n0 = new Vector3();
+/** Contacts found this early in a tick are the continuation of last tick's contact. */
+const RESTING_TOI = 0.05;
 
 /** Segment endpoints of a sword part at normalised time t of the current tick. */
 function sampler(body, seg) {
@@ -186,28 +189,17 @@ export class CombatSystem {
     const R = sa.r + sb.r;
     const sampleA = this.samplers.get(a)[sa.kind];
     const sampleB = this.samplers.get(b)[sb.kind];
-    const fresh = best.t > 0 || !this.touching;
-
-    // Where to resolve: at the time of impact for a new contact; for a resting contact,
-    // at the end of the tick unless the blades were driven through each other.
-    let t = best.t;
-    if (t === 0) {
-      t = 1;
-      const sideEnd = this._signedGap(sampleA, sampleB, 1, best.normal);
-      if (sideEnd < R * 0.5) {
-        let lo = 0;
-        let hi = 1;
-        for (let i = 0; i < 12; i++) {
-          const mid = (lo + hi) / 2;
-          if (this._signedGap(sampleA, sampleB, mid, best.normal) >= R * 0.5) lo = mid;
-          else hi = mid;
-        }
-        t = lo;
-      }
-    }
-    if (t < 1) {
-      A.rewind(t);
-      B.rewind(t);
+    // A new impact is resolved at its time of impact (the blades stop where they met).
+    // Sustained contact (a bind, a blade resting on a blade) is never rewound: rewinding
+    // every tick would pin both swords where the tick began — they would hang in mid-air
+    // while the fighters walked on. It is resolved at the end of the tick instead, by
+    // projecting the blades apart along the side they were on, which keeps them sliding.
+    const sustained = this.touching || best.t < RESTING_TOI;
+    const fresh = !this.touching && best.t > 0;
+    _n0.copy(best.normal); // the side B was on before contact (from A toward B)
+    if (!sustained) {
+      A.rewind(best.t);
+      B.rewind(best.t);
     }
 
     // Contact frame at the resolved pose.
@@ -215,8 +207,11 @@ export class CombatSystem {
     sampleB(1, _b0, _b1);
     closestSegmentSegment(_a0, _a1, _b0, _b1, _closest);
     const dist = Math.sqrt(_closest.distSq);
-    if (dist > 1e-5) _n.subVectors(_closest.c2, _closest.c1).multiplyScalar(1 / dist);
-    else _n.copy(best.normal);
+    // Signed separation along the pre-contact side: negative means pushed through.
+    const gap = _tmp.subVectors(_closest.c2, _closest.c1).dot(_n0);
+    if (dist > 1e-5 && gap > 0) _n.subVectors(_closest.c2, _closest.c1).multiplyScalar(1 / dist);
+    else _n.copy(_n0);
+    const separation = dist > 1e-5 && gap > 0 ? dist : gap;
     const c1 = _closest.c1;
     const c2 = _closest.c2;
     const sA = _closest.s;
@@ -256,8 +251,9 @@ export class CombatSystem {
       }
     }
 
-    // Separate to touching distance, shared by how easily each blade moves there.
-    const pen = R - dist;
+    // Separate to touching distance (back across, if pushed through), shared by how
+    // easily each blade moves there.
+    const pen = R - separation;
     if (pen > 0) {
       const wA = kA / (kA + kB);
       A.translate(_tmp.copy(_n).multiplyScalar(-pen * wA));
@@ -268,7 +264,7 @@ export class CombatSystem {
     const armB = contactArm(sb.kind, sB);
     const levA = bladeLeverage(armA, armB);
     const point = _tmp.addVectors(c1, c2).multiplyScalar(0.5).clone();
-    this.lastContact = { point, sA, sB, kindA: sa.kind, kindB: sb.kind, leverageA: levA, approach };
+    this.lastContact = { point, sA, sB, kindA: sa.kind, kindB: sb.kind, leverageA: levA, approach, slide, edge: (edgeA + edgeB) / 2 };
 
     this.swings.get(a).steel = true;
     this.swings.get(b).steel = true;
@@ -280,14 +276,6 @@ export class CombatSystem {
 
     a.syncSword();
     b.syncSword();
-  }
-
-  /** Signed gap between the two segments along a fixed normal at time t. */
-  _signedGap(sampleA, sampleB, t, normal) {
-    sampleA(t, _a0, _a1);
-    sampleB(t, _b0, _b1);
-    closestSegmentSegment(_a0, _a1, _b0, _b1, _closest);
-    return _tmp.subVectors(_closest.c2, _closest.c1).dot(normal);
   }
 
   _clash(a, b, c) {

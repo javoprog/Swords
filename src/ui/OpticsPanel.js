@@ -1,4 +1,4 @@
-import { PRESETS, SETTINGS_SPEC } from '../render/BodycamSettings.js';
+import { PRESETS, SETTINGS_SPEC } from '../render/LensSettings.js';
 
 function el(tag, className, parent, text) {
   const node = document.createElement(tag);
@@ -8,21 +8,23 @@ function el(tag, className, parent, text) {
   return node;
 }
 
-const PRESET_LABELS = { raw: 'Raw bodycam', clarity: 'Competitive clarity' };
+const PRESET_LABELS = { raw: 'Raw first-person', clarity: 'Competitive clarity' };
 
 /**
- * Collapsible "Bodycam optics / comfort" panel (B). Opening it releases the mouse so the
- * sliders can be dragged with a real mouse while the fight keeps running behind it.
+ * Collapsible "Optics / comfort" panel (B): the first-person lens, the camera and sound.
+ * Opening it releases the mouse so the sliders can be dragged with a real mouse while the
+ * fight keeps running behind it.
  */
 export class OpticsPanel {
-  constructor(root, settings, { onClose, cycleCamera, cameraLabel, pipelineAvailable = true } = {}) {
+  constructor(root, settings, { onClose, cycleCamera, cameraLabel, pipelineAvailable = true, audio = null } = {}) {
     this.settings = settings;
+    this.audio = audio;
     this.cameraLabel = cameraLabel;
     this.open = false;
     this.panel = el('div', 'hud-panel hud-optics hidden', root);
 
     const head = el('div', 'hud-optics-head', this.panel);
-    el('div', 'hud-help-title', head, 'Bodycam optics / comfort');
+    el('div', 'hud-help-title', head, 'First-person optics / comfort');
     const close = el('button', 'hud-optics-close', head, '×');
     close.title = 'Close (B)';
     close.addEventListener('click', () => onClose?.());
@@ -55,6 +57,28 @@ export class OpticsPanel {
     this.autoInput.type = 'checkbox';
     this.autoInput.addEventListener('change', () => settings.set('autoExposure', this.autoInput.checked));
 
+    if (audio) {
+      const vol = el('label', 'hud-optics-row', this.panel);
+      el('span', 'hud-optics-label', vol, 'Volume');
+      this.volumeInput = el('input', null, vol);
+      Object.assign(this.volumeInput, { type: 'range', min: 0, max: 1, step: 0.01 });
+      this.volumeValue = el('span', 'hud-optics-value', vol);
+      this.volumeInput.addEventListener('input', () => {
+        audio.unlock();
+        audio.setVolume(Number(this.volumeInput.value));
+        this.sync();
+      });
+      const sound = el('label', 'hud-optics-row hud-optics-check', this.panel);
+      el('span', 'hud-optics-label', sound, audio.available ? 'Sound (M)' : 'Sound — Web Audio unavailable');
+      this.soundInput = el('input', null, sound);
+      this.soundInput.type = 'checkbox';
+      this.soundInput.disabled = !audio.available;
+      this.soundInput.addEventListener('change', () => {
+        audio.unlock();
+        audio.setMuted(!this.soundInput.checked);
+      });
+    }
+
     const cam = el('div', 'hud-optics-camera', this.panel);
     this.cameraButton = el('button', 'hud-optics-preset', cam, '');
     this.cameraButton.addEventListener('click', () => {
@@ -67,7 +91,7 @@ export class OpticsPanel {
       'hud-optics-note',
       this.panel,
       pipelineAvailable
-        ? 'B closes · click the arena to fight again · settings are saved in this browser'
+        ? 'B closes · click the arena to fight again · settings and volume are saved in this browser'
         : 'Post-processing unavailable on this GPU (no float render targets): camera settings only',
     );
 
@@ -89,6 +113,11 @@ export class OpticsPanel {
       value.textContent = spec.key === 'fov' ? `${Math.round(v)}°` : spec.step < 0.05 ? v.toFixed(2) : v.toFixed(2).replace(/0$/, '');
     }
     this.autoInput.checked = !!s.autoExposure;
+    if (this.audio) {
+      this.volumeInput.value = this.audio.volume;
+      this.volumeValue.textContent = `${Math.round(this.audio.volume * 100)}%`;
+      this.soundInput.checked = !this.audio.muted;
+    }
     for (const [name, b] of Object.entries(this.presetButtons)) b.classList.toggle('active', s.preset === name);
     if (this.cameraLabel) this.cameraButton.textContent = `Camera: ${this.cameraLabel()} (V)`;
   }

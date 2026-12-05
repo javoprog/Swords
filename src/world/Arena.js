@@ -4,7 +4,6 @@ import {
   CanvasTexture,
   CircleGeometry,
   Color,
-  ConeGeometry,
   CylinderGeometry,
   DirectionalLight,
   Fog,
@@ -23,7 +22,12 @@ import {
   ShaderMaterial,
   SphereGeometry,
 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRng } from '../math/util.js';
+import { buildCourtyard } from './Courtyard.js';
+import { buildLandscape } from './Landscape.js';
+
+const _flame = new Object3D();
 
 const SKY = {
   top: new Color(0x4f7fbf),
@@ -88,19 +92,18 @@ function noiseTexture({ size = 256, seed = 1, base, layers, grain = 10, repeat =
 export class Arena {
   constructor(scene, renderer) {
     this.radius = 9;
-    this.flames = [];
     this._sky(scene);
     this._lights(scene);
     this._environment(scene, renderer);
     this._ground(scene);
     this._wall(scene);
     this._pillars(scene);
-    this._hills(scene);
+    this._world(scene);
   }
 
   _sky(scene) {
     scene.background = SKY.horizon.clone();
-    scene.fog = new Fog(SKY.horizon.clone(), 30, 120);
+    scene.fog = new Fog(SKY.horizon.clone(), 45, 185);
     const material = new ShaderMaterial({
       side: BackSide,
       depthWrite: false,
@@ -167,12 +170,12 @@ export class Arena {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     const s = sun.shadow.camera;
-    s.left = -12;
-    s.right = 12;
-    s.top = 12;
-    s.bottom = -12;
+    s.left = -20;
+    s.right = 20;
+    s.top = 20;
+    s.bottom = -20;
     s.near = 1;
-    s.far = 40;
+    s.far = 60;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.025;
     scene.add(sun, sun.target);
@@ -251,58 +254,126 @@ export class Arena {
     scene.add(blocks);
   }
 
+  /** Eight pillars with braziers: one merged stone mesh, one iron mesh, instanced flames. */
   _pillars(scene) {
     const stone = new MeshStandardMaterial({ color: 0x9a948a, roughness: 0.88, flatShading: true });
     const iron = new MeshStandardMaterial({ color: 0x2e2c2a, metalness: 0.6, roughness: 0.6, flatShading: true });
     const flame = new MeshStandardMaterial({ color: 0xffa24a, emissive: 0xff7a1a, emissiveIntensity: 2.6, flatShading: true });
-    const shaft = new CylinderGeometry(0.3, 0.36, 3.2, 8);
-    const plinth = new BoxGeometry(0.95, 0.35, 0.95);
-    const capital = new BoxGeometry(0.85, 0.22, 0.85);
-    const bowl = new CylinderGeometry(0.3, 0.16, 0.22, 8);
-    const fire = new IcosahedronGeometry(0.2, 0);
+    const parts = { stone: [], iron: [] };
     const n = 8;
+    this.flames = new InstancedMesh(new IcosahedronGeometry(0.2, 0), flame, n);
+    this.flameSpots = [];
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + Math.PI / n;
       const x = Math.cos(a) * 11.2;
       const z = Math.sin(a) * 11.2;
-      const add = (geo, mat, y) => {
-        const m = new Mesh(geo, mat);
-        m.position.set(x, y, z);
-        m.castShadow = true;
-        m.receiveShadow = true;
-        scene.add(m);
-        return m;
-      };
-      add(plinth, stone, 0.175);
-      add(shaft, stone, 0.35 + 1.6);
-      add(capital, stone, 3.55 + 0.11);
-      add(bowl, iron, 3.77 + 0.11);
-      const f = add(fire, flame, 4.05);
-      f.castShadow = false;
-      this.flames.push({ mesh: f, phase: i * 1.7 });
+      const at = (geometry, y) => geometry.translate(x, y, z);
+      parts.stone.push(at(new BoxGeometry(0.95, 0.35, 0.95), 0.175));
+      parts.stone.push(at(new CylinderGeometry(0.3, 0.36, 3.2, 8).toNonIndexed(), 0.35 + 1.6));
+      parts.stone.push(at(new BoxGeometry(0.85, 0.22, 0.85), 3.55 + 0.11));
+      parts.iron.push(at(new CylinderGeometry(0.3, 0.16, 0.22, 8), 3.77 + 0.11));
+      this.flameSpots.push({ x, z, phase: i * 1.7 });
     }
+    for (const [key, material] of [['stone', stone], ['iron', iron]]) {
+      const list = parts[key].map((g) => (g.index ? g.toNonIndexed() : g));
+      const mesh = new Mesh(mergeGeometries(list, false), material);
+      for (const g of list) g.dispose();
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    }
+    this._placeFlames(0);
+    scene.add(this.flames);
   }
 
-  _hills(scene) {
-    const rng = createRng(21);
-    const mat = new MeshStandardMaterial({ color: 0x6f7a62, roughness: 1, flatShading: true });
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + rng() * 0.3;
-      const d = 55 + rng() * 25;
-      const r = 8 + rng() * 10;
-      const h = 4 + rng() * 9;
-      const hill = new Mesh(new ConeGeometry(r, h, 7), mat);
-      hill.position.set(Math.cos(a) * d, h / 2 - 0.5, Math.sin(a) * d);
-      hill.rotation.y = rng() * Math.PI;
-      scene.add(hill);
+  _placeFlames(time) {
+    for (let i = 0; i < this.flameSpots.length; i++) {
+      const { x, z, phase } = this.flameSpots[i];
+      const f = 1 + 0.12 * Math.sin(time * 9 + phase) + 0.08 * Math.sin(time * 23 + phase * 2);
+      _flame.position.set(x, 4.05, z);
+      _flame.scale.set(f, 1.1 + 0.25 * Math.sin(time * 11 + phase), f);
+      _flame.rotation.set(0, time * 0.8 + phase, 0);
+      _flame.updateMatrix();
+      this.flames.setMatrixAt(i, _flame.matrix);
     }
+    this.flames.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Castle courtyard (walls, towers, gatehouse, props) and the landscape beyond it. */
+  _world(scene) {
+    const stone = noiseTexture({
+      seed: 31,
+      base: [180, 172, 160],
+      layers: [
+        { cells: 8, amount: 0.18 },
+        { cells: 32, amount: 0.12 },
+      ],
+      grain: 12,
+      repeat: 3,
+    });
+    const courtyard = buildCourtyard(scene, { stone, cobbles: cobbleTexture() });
+    this.banners = courtyard.banners;
+    this.landscape = buildLandscape(scene);
   }
 
   update(time) {
-    for (const { mesh, phase } of this.flames) {
-      const f = 1 + 0.12 * Math.sin(time * 9 + phase) + 0.08 * Math.sin(time * 23 + phase * 2);
-      mesh.scale.set(f, 1.1 + 0.25 * Math.sin(time * 11 + phase), f);
-      mesh.rotation.y = time * 0.8 + phase;
+    this._placeFlames(time);
+    // Banners stir in the wind (rigid sway, so the motion buffer sees it correctly).
+    for (const { object, phase, amount } of this.banners ?? []) {
+      object.rotation.x = Math.sin(time * 1.1 + phase) * amount * 0.6;
+      object.rotation.z = Math.sin(time * 1.7 + phase * 1.3) * amount * 0.4;
     }
   }
+}
+
+/** Cobblestones: a seamless jittered-cell (Worley) pattern with dark grout between stones. */
+function cobbleTexture(size = 256, cellsPerSide = 9) {
+  const rng = createRng(5);
+  const cell = size / cellsPerSide;
+  const pts = [];
+  for (let j = 0; j < cellsPerSide; j++) {
+    for (let i = 0; i < cellsPerSide; i++) {
+      pts.push({ x: (i + 0.2 + rng() * 0.6) * cell, y: (j + 0.2 + rng() * 0.6) * cell, tone: 0.78 + rng() * 0.3 });
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let d1 = Infinity;
+      let d2 = Infinity;
+      let tone = 1;
+      for (const p of pts) {
+        // Wrap so the texture tiles seamlessly.
+        let dx = Math.abs(x - p.x);
+        let dy = Math.abs(y - p.y);
+        dx = Math.min(dx, size - dx);
+        dy = Math.min(dy, size - dy);
+        const d = dx * dx + dy * dy;
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+          tone = p.tone;
+        } else if (d < d2) d2 = d;
+      }
+      const edge = Math.sqrt(d2) - Math.sqrt(d1); // distance to the cell border
+      const grout = Math.min(1, edge / 2.2);
+      const g = (rng() - 0.5) * 14;
+      const v = (0.42 + 0.58 * grout) * tone;
+      const o = (y * size + x) * 4;
+      img.data[o] = Math.min(255, 150 * v + g);
+      img.data[o + 1] = Math.min(255, 140 * v + g);
+      img.data[o + 2] = Math.min(255, 124 * v + g);
+      img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.repeat.set(9, 9);
+  texture.anisotropy = 8;
+  return texture;
 }

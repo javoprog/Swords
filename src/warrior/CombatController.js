@@ -67,7 +67,16 @@ export const COSTS = Object.freeze({
 
 const UP = new Vector3(0, 1, 0);
 const DEFAULT_CHAMBER = new Vector2(0.62, 0.55).normalize(); // above the right shoulder
-const NEUTRAL_GUARD = new Vector2(0.15, -0.4); // relaxed Pflug
+/**
+ * Ready guard (rest position): a raised middle guard, hands forward at lower-chest height,
+ * point on the opponent's face — readable from the head-mounted first-person camera.
+ */
+export const READY_GUARD = Object.freeze(new Vector2(0.08, 0.1));
+export const READY_EXTENSION = 0.6;
+/** Guard height of a relaxed Pflug: lower than this, cuts start to travel on a low line. */
+const LOW_LINE_FROM = -0.4;
+/** Guard height above which cuts start to travel on a high line. */
+const HIGH_LINE_FROM = 0.2;
 const GUARD_CENTRE = new Vector2(0.06, -0.15);
 const THETA_END = -1.25; // blade angle at the end of the follow-through
 const LINE_PITCH = 0.2; // rad the cutting plane tilts up for a high line
@@ -255,8 +264,8 @@ export class CombatController {
   reset() {
     this.action = Action.GUARD;
     this.stateTime = 0;
-    this.guard.copy(NEUTRAL_GUARD);
-    this.extension = 0.35;
+    this.guard.copy(READY_GUARD);
+    this.extension = READY_EXTENSION;
     this.chamberVec.copy(DEFAULT_CHAMBER);
     this.chamberDir.copy(DEFAULT_CHAMBER);
     this.charge = 0;
@@ -428,11 +437,11 @@ export class CombatController {
   }
 
   /**
-   * Guard displacement from the relaxed Pflug. A windup starts on the side the hands have
-   * been moved to; from a neutral guard it starts over the right shoulder.
+   * Guard displacement from the ready guard. A windup starts on the side the hands have
+   * been moved to; from the ready guard itself it starts over the right shoulder.
    */
   _guardOffset(out) {
-    return out.subVectors(this.guard, NEUTRAL_GUARD);
+    return out.subVectors(this.guard, READY_GUARD);
   }
 
   _enter(action) {
@@ -453,7 +462,7 @@ export class CombatController {
     this.chamberDir.copy(this.chamberVec).normalize();
     this.charge = 0;
     // Hands raised before the windup → the cut travels on a high line (and vice versa).
-    this.line = clamp((this.guard.y - NEUTRAL_GUARD.y) / 0.9, -0.6, 1);
+    this.line = cutLine(this.guard.y);
     this.deflected = false;
     this._spent += COSTS.chamber;
   }
@@ -532,7 +541,7 @@ export class CombatController {
         break;
       case Action.STAGGER:
         // Hands sag, point drops: the guard is open until balance returns.
-        guardPose(_drop.set(this.guard.x * 0.5, -0.85), 0.05, goal);
+        guardPose(_drop.set(this.guard.x * 0.5, -0.72), 0.3, goal);
         goal.leanFwd = -0.05;
         blendPoses(this.from, goal, smoothstep(t / TIMING.staggerBlend), this.target);
         break;
@@ -582,4 +591,15 @@ export function cutName(dir, line = 0) {
   const side = dir.x > 0.3 ? ' from the right' : dir.x < -0.3 ? ' from the left' : '';
   const high = line > 0.5 && height === 'Mittelhau' ? 'High ' : '';
   return high + height + side;
+}
+
+/**
+ * The line a cut travels on, from where the hands were when the windup began: hands
+ * clearly raised (above the ready guard) → high line, up to head height; hands dropped
+ * below a relaxed Pflug → low line; anything in between → the middle line.
+ */
+export function cutLine(guardY) {
+  if (guardY > HIGH_LINE_FROM) return clamp((guardY - HIGH_LINE_FROM) / 0.45, 0, 1);
+  if (guardY < LOW_LINE_FROM) return clamp((guardY - LOW_LINE_FROM) / 0.9, -0.6, 0);
+  return 0;
 }

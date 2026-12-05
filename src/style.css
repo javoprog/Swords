@@ -393,6 +393,19 @@ body {
   white-space: nowrap;
 }
 
+.hud-banner-sub {
+  margin-top: 6px;
+  font-size: clamp(12px, 1.4vw, 16px);
+  letter-spacing: 0.25em;
+  text-align: center;
+  color: var(--ink);
+  opacity: 0.85;
+}
+
+.hud-banner-sub:empty {
+  display: none;
+}
+
 .hud-mode-hint {
   margin-top: 8px;
   font-size: 11px;
@@ -426,6 +439,13 @@ body {
   margin-bottom: 6px;
 }
 
+.hud-telemetry-perf {
+  color: #9fd0ff;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(230, 225, 210, 0.12);
+}
+
 .hud-telemetry-log div:first-child {
   color: var(--ink);
 }
@@ -453,7 +473,7 @@ body {
   }
 }
 
-/* ---- Bodycam optics panel --------------------------------------------------------------- */
+/* ---- First-person optics panel ----------------------------------------------------------- */
 
 .hud-optics {
   top: 84px;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Quaternion, Vector3 } from 'three';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
-import { Match } from '../src/game/Match.js';
+import { Match, PHASE } from '../src/game/Match.js';
 import { quatFromYX } from '../src/ik/TwoBoneIK.js';
 import { Action } from '../src/warrior/CombatController.js';
 import { SWORD, SWORD_POINTS } from '../src/warrior/Longsword.js';
@@ -274,7 +274,7 @@ test('a lethal blow drops the fighter into a ragdoll, then the round resets clea
   victim.receiveHit({ point: head, direction: new Vector3(1, 0, 0), speed: 20, damage: 110, zone: 'head', lethal: true });
   assert.ok(victim.down);
   m.tick(DT);
-  assert.equal(m.roundState, 'ko');
+  assert.equal(m.phase, PHASE.ROUND_OVER);
   assert.deepEqual(m.score, [1, 0]);
 
   // The ragdoll falls and settles above the ground with its bones intact.
@@ -287,7 +287,7 @@ test('a lethal blow drops the fighter into a ragdoll, then the round resets clea
   assert.ok(r.sword.pos[1].y >= 0.011 && r.sword.pos[0].distanceTo(r.sword.pos[1]) > 1.0, 'sword dropped, intact');
 
   for (let i = 0; i < 1.2 / DT; i++) m.tick(DT);
-  assert.equal(m.roundState, 'fight');
+  assert.equal(m.phase, PHASE.FIGHT);
   assert.equal(m.roundNumber, 2);
   for (const w of m.warriors) {
     assert.ok(!w.down);

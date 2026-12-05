@@ -1,5 +1,5 @@
 /**
- * Live-tunable look of the bodycam: optics, motion blur and camera physics. Values persist
+ * Live-tunable look of the first-person camera: optics, motion blur and camera physics. Values persist
  * per browser (localStorage) so a dialled-in balance survives reloads.
  */
 
@@ -16,7 +16,7 @@ export const SETTINGS_SPEC = Object.freeze([
 ]);
 
 export const PRESETS = Object.freeze({
-  /** Raw bodycam: the full lens, the full shutter, the full body. */
+  /** Raw first-person: the full lens, the full shutter, the full body. */
   raw: Object.freeze({
     motionBlur: 1.0,
     cameraBlur: 0.85,
@@ -44,9 +44,10 @@ export const PRESETS = Object.freeze({
   }),
 });
 
-const STORAGE_KEY = 'swords.bodycam.v1';
+const STORAGE_KEY = 'swords.lens.v1';
+const LEGACY_KEYS = ['swords.bodycam.v1'];
 
-export class BodycamSettings {
+export class LensSettings {
   constructor({ persist = true } = {}) {
     this.persist = persist && typeof window !== 'undefined';
     this.listeners = [];
@@ -90,7 +91,12 @@ export class BodycamSettings {
   _load() {
     if (!this.persist) return;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      // Settings saved under the old "bodycam" key carry over once.
+      let raw = window.localStorage.getItem(STORAGE_KEY);
+      for (const key of LEGACY_KEYS) {
+        if (raw) break;
+        raw = window.localStorage.getItem(key);
+      }
       if (!raw) return;
       const data = JSON.parse(raw);
       for (const { key, min, max } of SETTINGS_SPEC) {

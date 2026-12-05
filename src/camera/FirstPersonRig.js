@@ -4,17 +4,34 @@ import { clamp, lerp } from '../math/util.js';
 import { JOINT } from '../physics/Ragdoll.js';
 import { integrateQuaternion, rotationError } from '../physics/SwordBody.js';
 import { Action } from '../warrior/CombatController.js';
-import { verticalFov } from '../render/opticsMath.js';
+import { barrelEdgeScale, verticalFov } from '../render/opticsMath.js';
 
-export const BODYCAM = Object.freeze({
+/**
+ * Vertical FOV to render with. Barrel distortion keeps the corners and squeezes the
+ * midlines, so the render is widened until the requested horizontal FOV holds exactly
+ * across the horizontal midline of the final, distorted image.
+ */
+export function renderFov(settings, aspect) {
+  const hfov = settings ? settings.fov : 100;
+  const k1 = settings ? settings.distortion : 0;
+  const scale = barrelEdgeScale(aspect, k1, k1 * 0.45);
+  const h = 2 * Math.atan(Math.tan(((hfov * Math.PI) / 180) / 2) / scale);
+  return verticalFov((h * 180) / Math.PI, aspect);
+}
+
+export const FIRST_PERSON = Object.freeze({
   /**
-   * Upper-sternum mount, chest-local: centred, just above the shoulder line and clear of
-   * the breastplate, so your own hands, cross and blade sit right in front of the lens.
+   * Head mount, head-local: on the eye / visor line, a few centimetres in front of the
+   * visor so the helm itself can never reach the near plane.
    */
-  mount: new Vector3(0, 0.3, -0.165),
-  /** Same mount relative to the ragdoll's shoulder-centre particle. */
-  ragdollMount: new Vector3(0, 0.05, -0.165),
-  pitchBias: -0.17, // rad: tilted down to frame hands, cross and blade below the opponent
+  mount: new Vector3(0, 0.112, -0.14),
+  /** Same mount relative to the ragdoll's head-centre particle. */
+  ragdollMount: new Vector3(0, 0.002, -0.14),
+  /**
+   * The eyes rest on the opponent's chest rather than the face (as a fencer's do), which
+   * tilts the lens down enough to keep your own hands, cross and blade in the frame.
+   */
+  pitchBias: -0.36,
   twistShare: [0.12, 0.35], // share of trunk twist (calm → agitated) that swings the lens
   posFreq: [14, 6.5], // Hz from shake 0 → 1: stiff mount → physical mount
   posDamp: 0.7,
@@ -48,9 +65,10 @@ const _noise = new Quaternion();
 const _euler = new Vector3();
 
 /**
- * Body-worn first-person camera. A helmet mount drives the lens through two springs
- * (position and rotation) with target feed-forward, so steady motion is followed without
- * lag while impulses — footfalls, clashes, blows — ring through the mount physically.
+ * First-person camera mounted in the head (eye / visor line). The mount drives the lens
+ * through two springs (position and rotation) with target feed-forward, so steady motion
+ * is followed without lag while impulses — footfalls, clashes, blows — ring through it
+ * physically.
  *
  * The neck stabilises the view: calm, only part of the trunk's roll and pitch reaches the
  * lens (the horizon tilts with a lean but mostly stays level); under heavy momentum or
@@ -59,7 +77,7 @@ const _euler = new Vector3();
  *
  * Presentation only: it reads the interpolated pose and never touches the simulation.
  */
-export class BodycamRig {
+export class FirstPersonRig {
   constructor(camera, settings) {
     this.camera = camera;
     this.settings = settings;
@@ -114,18 +132,18 @@ export class BodycamRig {
   computeTarget(warrior, outPos, outQuat) {
     const s = clamp(this.shakeScale, 0, 1);
     if (warrior.down) {
-      // Strapped to a falling body: the lens goes wherever the trunk goes.
+      // The head goes wherever the falling body takes it.
       const p = warrior._viewJoints;
-      _u.subVectors(p[JOINT.CHEST], p[JOINT.PELVIS]);
+      _u.subVectors(p[JOINT.HEAD], p[JOINT.CHEST]);
       _right.subVectors(p[JOINT.SHOULDER_R], p[JOINT.SHOULDER_L]);
       quatFromYX(_u, _right, outQuat);
-      outPos.copy(BODYCAM.ragdollMount).applyQuaternion(outQuat).add(p[JOINT.CHEST]);
+      outPos.copy(FIRST_PERSON.ragdollMount).applyQuaternion(outQuat).add(p[JOINT.HEAD]);
       this.horizonRoll = 0;
       return;
     }
     const rig = warrior.rig;
-    rig.chest.updateWorldMatrix(true, false);
-    outPos.copy(BODYCAM.mount).applyMatrix4(rig.chest.matrixWorld);
+    rig.head.updateWorldMatrix(true, false);
+    outPos.copy(FIRST_PERSON.mount).applyMatrix4(rig.head.matrixWorld);
     rig.head.getWorldQuaternion(_qHead);
     rig.chest.getWorldQuaternion(_qChest);
 
@@ -140,13 +158,13 @@ export class BodycamRig {
 
     const a = this.agitation;
     const coupling = Math.min(1, s * 1.2);
-    const rollShare = lerp(BODYCAM.calmRoll, 1, a) * coupling;
-    const pitchShare = lerp(BODYCAM.calmPitch, BODYCAM.rawPitch, a) * coupling;
-    const twistShare = lerp(BODYCAM.twistShare[0], BODYCAM.twistShare[1], a) * coupling;
+    const rollShare = lerp(FIRST_PERSON.calmRoll, 1, a) * coupling;
+    const pitchShare = lerp(FIRST_PERSON.calmPitch, FIRST_PERSON.rawPitch, a) * coupling;
+    const twistShare = lerp(FIRST_PERSON.twistShare[0], FIRST_PERSON.twistShare[1], a) * coupling;
     // The trunk's twist about the vertical swings the lens with each cut.
     _q.setFromAxisAngle(UP, warrior.view.twist * twistShare);
     outQuat.copy(_q).multiply(_qHead);
-    _q.setFromAxisAngle(X, BODYCAM.pitchBias + pitchDev * pitchShare);
+    _q.setFromAxisAngle(X, FIRST_PERSON.pitchBias + pitchDev * pitchShare);
     outQuat.multiply(_q);
     _q.setFromAxisAngle(_f, roll * rollShare);
     outQuat.premultiply(_q);
@@ -185,9 +203,9 @@ export class BodycamRig {
     } else if (dt > 0) {
       // Feed-forward: follow steady motion without lag; the springs answer only to jolts.
       this._targetVel.subVectors(_tPos, this._prevTarget).multiplyScalar(1 / dt);
-      if (this._targetVel.length() > BODYCAM.maxFeedforward) this._targetVel.setLength(BODYCAM.maxFeedforward);
+      if (this._targetVel.length() > FIRST_PERSON.maxFeedforward) this._targetVel.setLength(FIRST_PERSON.maxFeedforward);
       rotationError(this._prevTargetQuat, _tQuat, this._targetAngVel).multiplyScalar(1 / dt);
-      if (this._targetAngVel.length() > BODYCAM.maxFeedforward) this._targetAngVel.setLength(BODYCAM.maxFeedforward);
+      if (this._targetAngVel.length() > FIRST_PERSON.maxFeedforward) this._targetAngVel.setLength(FIRST_PERSON.maxFeedforward);
       this._prevTarget.copy(_tPos);
       this._prevTargetQuat.copy(_tQuat);
       this.step(dt, _tPos, _tQuat);
@@ -200,19 +218,19 @@ export class BodycamRig {
   /** Integrate both springs toward a target (sub-stepped: stable for any frame time). */
   step(dt, targetPos, targetQuat) {
     const s = clamp(this.shakeScale, 0, 1);
-    const wp = 2 * Math.PI * lerp(BODYCAM.posFreq[0], BODYCAM.posFreq[1], s);
-    const wr = 2 * Math.PI * lerp(BODYCAM.rotFreq[0], BODYCAM.rotFreq[1], s);
-    const n = Math.min(256, Math.max(1, Math.ceil(dt / BODYCAM.maxStep)));
+    const wp = 2 * Math.PI * lerp(FIRST_PERSON.posFreq[0], FIRST_PERSON.posFreq[1], s);
+    const wr = 2 * Math.PI * lerp(FIRST_PERSON.rotFreq[0], FIRST_PERSON.rotFreq[1], s);
+    const n = Math.min(256, Math.max(1, Math.ceil(dt / FIRST_PERSON.maxStep)));
     const h = dt / n;
     for (let i = 0; i < n; i++) {
       // Position: a = ω²(x* − x) + 2ζω(v* − v)
       _tmp.subVectors(targetPos, this.position).multiplyScalar(wp * wp);
-      _err.subVectors(this._targetVel, this.velocity).multiplyScalar(2 * BODYCAM.posDamp * wp);
+      _err.subVectors(this._targetVel, this.velocity).multiplyScalar(2 * FIRST_PERSON.posDamp * wp);
       this.velocity.addScaledVector(_tmp.add(_err), h);
       this.position.addScaledVector(this.velocity, h);
       // Rotation: α = ω² e + 2ζω(ω* − ω)
       rotationError(this.quaternion, targetQuat, _err).multiplyScalar(wr * wr);
-      _tmp.subVectors(this._targetAngVel, this.angularVelocity).multiplyScalar(2 * BODYCAM.rotDamp * wr);
+      _tmp.subVectors(this._targetAngVel, this.angularVelocity).multiplyScalar(2 * FIRST_PERSON.rotDamp * wr);
       this.angularVelocity.addScaledVector(_err.add(_tmp), h);
       integrateQuaternion(this.quaternion, this.angularVelocity, h);
     }
@@ -236,10 +254,10 @@ export class BodycamRig {
     cam.position.x += 0.012 * tr * Math.sin(t * 33.1);
     cam.position.y += 0.01 * tr * Math.sin(t * 47.9 + 0.4);
 
-    const fov = verticalFov(this.settings ? this.settings.fov : 100, aspect);
-    if (Math.abs(cam.fov - fov) > 1e-3 || cam.near !== BODYCAM.near) {
+    const fov = renderFov(this.settings, aspect);
+    if (Math.abs(cam.fov - fov) > 1e-3 || cam.near !== FIRST_PERSON.near) {
       cam.fov = fov;
-      cam.near = BODYCAM.near;
+      cam.near = FIRST_PERSON.near;
       cam.updateProjectionMatrix();
     }
     cam.updateMatrixWorld();

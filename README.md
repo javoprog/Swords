@@ -8,19 +8,21 @@ Built with [three.js](https://threejs.org) (`^0.187.0`) and [Vite](https://vite.
 plain JavaScript ES modules, no other runtime dependencies and no art assets. Everything
 is generated in code.
 
-> **Status: Step 3 — bodycam.** The fight is seen through a body-worn first-person camera
-> on a spring-damped sternum mount, through a custom post-processing pipeline:
-> per-object velocity motion blur tuned for combat readability, barrel distortion, edge
-> chromatic aberration, auto-exposure, ACES grading, vignette and sensor grain, all
-> live-tunable. Built on Step 2's swept blade collisions, parries, binds, hit physics,
-> stamina and close-range sparring AI. Networking comes later (see the roadmap).
+> **Status: Step 4 — first-person, rounds and sound.** The fight is seen from a
+> spring-damped camera in the helm's visor line, through a custom optical pipeline (velocity
+> motion blur, barrel distortion, chromatic aberration, auto-exposure, grading, grain). Smooth
+> low-poly armoured warriors that don't clip through themselves duel in a walled castle
+> courtyard, with fully procedural Web Audio foley, a READY → FIGHT → ROUND_OVER →
+> MATCH_OVER loop, local 2P and AI-vs-AI spectating, and the netcode plumbing (25-byte input
+> frames, bit-exact snapshots) for the PvP to come. Built on Step 2's swept blade
+> collisions, parries, binds, hit physics, stamina and sparring AI.
 
 ## Quick start
 
 ```bash
 npm install
 npm run dev      # http://localhost:5173
-npm test         # camera, optics, collision, impact, IK, springs, physics, headless duels
+npm test         # 87 headless tests: physics, combat, camera, optics, audio, rounds, netcode
 npm run build    # production bundle in dist/
 ```
 
@@ -43,9 +45,12 @@ Click the arena to take up the sword (pointer lock). `Esc` releases the mouse.
 | Space + mouse | Lean the torso freely; pull back to void a thrust |
 | C (hold) | Crouch under high cuts. Shift + wheel sets your resting stance depth |
 | 1 – 6 | Practice mode for the sparring partner (below) |
-| V | Camera: **Bodycam FP** (default) → Over-the-shoulder → Free orbit (arrows orbit, `−`/`=` zoom; drag and wheel with the mouse released) |
-| B | Bodycam optics / comfort panel; frees the mouse so you can drag the sliders |
-| R · H · `` ` `` | Restart the match · controls card · debug view and combat telemetry |
+| V | Camera: **First-person** (default) → Over-the-shoulder → Free orbit (arrows orbit, `−`/`=` zoom; drag and wheel with the mouse released) |
+| B | Optics / comfort and sound panel; frees the mouse so you can drag the sliders |
+| M | Mute / unmute (volume slider in the `B` panel; both are saved) |
+| G | Local 2P: a second gamepad takes the partner (with a single pad, player 2 gets the pad and player 1 keeps mouse and keyboard) |
+| O | AI-vs-AI spectator: an AI takes your sword too; `O` again to take it back |
+| R · H · `` ` `` | Instant rematch · controls card · debug view, combat telemetry and frame timing |
 | Gamepad | LS move · RS guard / windup side · RT strike · B feint · X thrust · LT crouch (analog) · LB/RB lean · D-pad extension |
 
 ### Practice modes
@@ -63,11 +68,19 @@ Guards follow the German longsword tradition and are named in the HUD: *Pflug*, 
 *Alber*, *Langort*, *Mittelhut*. Windups over the shoulder read as *Vom Tag*. Cuts are
 named *Oberhau* (descending), *Mittelhau* (horizontal) and *Unterhau* (rising).
 
-### Bodycam optics / comfort (`B`)
+### Matches
 
-Two presets and nine live sliders, saved per browser:
+First to three rounds. Each round opens with a short **READY** count (inputs locked, both
+fighters settle into guard), the judges' bell starts the **FIGHT**, a knock-down ends it
+(**ROUND_OVER**: the fallen fighter's ragdoll lies for a few seconds, the score updates;
+a double knock-down scores nobody), and the third round won ends the **MATCH**. `R`
+starts a rematch at any time.
 
-| Setting | Raw bodycam | Competitive clarity |
+### First-person optics / comfort and sound (`B`)
+
+Two presets and nine live sliders, plus volume and mute, saved per browser:
+
+| Setting | Raw first-person | Competitive clarity |
 | --- | --- | --- |
 | Motion blur | 1.0 | 0.45 |
 | Camera-motion blur (share of blur from the lens moving) | 0.85 | 0.1 |
@@ -101,12 +114,15 @@ cameras (shoulder, orbit) keep motion blur, exposure and grading but use a clean
             CombatSystem: blade↔blade sweep · impulses · binds · blade↔body hits · misses
                                                       │
                                                       ▼
-            Match: hitstop · vitals · knock-down (ragdoll) · rounds ─▶ events ─▶ FX / HUD
+            Match: hitstop · vitals · knock-down (ragdoll) · round / match flow
+                                                      │
+                                                      ▼
+                         events ─▶ FX · HUD · procedural audio · head-camera impulses
 ```
 
-Everything above the last arrow is the **`Match`**: a fixed 120 Hz, seeded, deterministic
-simulation with no rendering. The game wraps it for presentation, and the tests drive it
-directly.
+Everything above the events is the **`Match`**: a fixed 120 Hz, seeded, deterministic
+simulation with no rendering. The game wraps it for presentation, the tests drive it
+directly, and `net/serialization.js` can encode its inputs and snapshot its whole state.
 
 ### Step 1: the body and the blade
 
@@ -178,15 +194,18 @@ directly.
   reaction time (and sometimes misreads it), re-reads a switched windup (so feints beat
   it), ripostes after a parry, and steps out of distance to recover stamina.
 
-### Step 3: the bodycam
+### Step 3: the first-person lens
+
+(Step 4 moved the mount from the sternum to the head and renamed the files from
+`Bodycam*` to `FirstPersonRig` / `LensPipeline` / `LensSettings`; settings saved under
+the old name carry over.)
 
 Everything here is presentation: it reads the interpolated pose at the display's frame
 rate and never writes to the simulation. A test proves that rendering at irregular frame
 rates leaves the 120 Hz results bit-for-bit identical.
 
-- **Body-worn camera** (`camera/BodycamRig.js`): an upper-sternum mount, just above the
-  breastplate, so your own hands, cross and blade sit right in front of the lens. It is
-  steered by the stabilised head and drives the lens through a position spring and a
+- **First-person camera** (`camera/FirstPersonRig.js`): originally an upper-sternum mount
+  (head-mounted since Step 4, below). It is steered by the stabilised head and drives the lens through a position spring and a
   rotation spring. Target feed-forward means steady motion is followed without lag, so the
   springs only ring with real jolts.
   - **Neck stabilisation**: when calm, about 35% of the trunk's roll (and some of its pitch
@@ -200,7 +219,7 @@ rates leaves the 120 Hz results bit-for-bit identical.
   - Wide lens: horizontal FOV 98–105° (configurable 85–115°), converted to three's vertical
     FOV, with a 3 cm near plane. Your own helm and neck sit on a layer the lens doesn't
     render, but they still cast shadows.
-- **Post-processing pipeline** (`render/BodycamPipeline.js`): custom passes on
+- **Post-processing pipeline** (`render/LensPipeline.js`): custom passes on
   `WebGLRenderTarget`s, compatible with three `0.187` and `ACESFilmicToneMapping`.
   1. **Scene**: rendered to a half-float, 4× MSAA HDR target (linear, not yet tone mapped).
   2. **Velocity buffer**: every mesh is drawn again with an override material that projects
@@ -224,18 +243,79 @@ rates leaves the 120 Hz results bit-for-bit identical.
      lens and opened up by trauma; auto-exposure; then the renderer's ACES Filmic tone map
      and sRGB output; then a display-space grade (contrast, slight desaturation, cool
      shadows), optical vignette and animated, shadow-weighted sensor grain.
-- **Optics panel** (`ui/OpticsPanel.js`, `render/BodycamSettings.js`): presets, sliders and
+- **Optics panel** (`ui/OpticsPanel.js`, `render/LensSettings.js`): presets, sliders and
   persistence as listed above. The maths behind every shader is mirrored in
   `render/opticsMath.js` and unit-tested.
+
+### Step 4: head camera, sound, rounds and netcode plumbing
+
+- **Mid-air sword freeze, fixed.** A bind that began a tick already pressed past half the
+  contact radius was "resolved" by rewinding both swords to the time of impact — t = 0,
+  every tick — so both blades could hang motionless for seconds while the fighters walked
+  on. Sustained contacts are now resolved at the end of the tick along the pre-contact
+  normal (only fresh impacts rewind), and `SwordBody` caps runaway speeds and restores the
+  last good pose if anything goes non-finite. `tests/freeze.test.js` spars 45 s across three
+  seeds with a scripted bind-presser and fails on the old code.
+- **Head-mounted first-person camera.** The lens sits in the visor line, 14 cm ahead of the
+  head's centre (clear of the helm's near plane), driven by the same position / rotation
+  springs, neck stabilisation, footfall and impact impulses. The ready guard (*Mittelhut*,
+  hands forward and a little high) keeps the leading hand, cross and blade in frame; the
+  vertical FOV is widened by exactly what the barrel distortion squeezes out, so the
+  requested horizontal FOV is what you see. `V` cycles First-person → Over-the-shoulder →
+  Free orbit.
+- **Warriors** (`warrior/WarriorRig.js`): smooth low-poly plate over a gambeson — lathed helm
+  with a visor slit, rounded-box breastplate and faulds, spaulders, couters, gauntlets,
+  cuisses, greaves, sabatons — merged per bone and material (≈4.2k triangles, 29 draws per
+  fighter, smooth shaded). The tabard is four hinged flaps that open around the thighs, the
+  elbows search for a pose clear of the trunk, and the sword's muscles keep its blade out of
+  its own owner's capsules. `tests/model.test.js` measures flap, elbow and blade clearance
+  across stances, crouches, leans and swings.
+- **Castle courtyard** (`world/Courtyard.js`, `world/Landscape.js`): curtain walls with
+  instanced merlons and a wall-walk, four round towers with conical roofs and banners, a
+  gatehouse with an open gate, cobbles (procedural Worley texture) around the sand, judges'
+  table and bell, benches, weapon rack, pells, barrels, crates, hay, torches; beyond the
+  walls, pine forest, boulders, grass and a ring of snow-capped mountains fading into
+  distance fog. Built from merged batches and instanced meshes (swords and pillars merged
+  too): a full frame — shadow, colour and velocity passes plus post — is about 280–340 draw
+  calls and 80–90k triangles.
+- **Procedural audio** (`audio/CombatAudio.js`, `audio/audioParams.js`): no sound files.
+  Clashes ring as five inharmonic partials whose pitch, brightness and ring time follow
+  impact speed, edge alignment, leverage and where on the blade it landed; binds scrape
+  with filtered noise that follows the sliding speed; blades whoosh with tip speed; blows
+  thud through the gambeson and clank on plate by zone; ragdolls hit the sand; footsteps
+  crunch; breathing turns laboured as stamina runs out; a judges' bell starts each round.
+  Stereo-panned and distance-attenuated from the camera, through a generated courtyard
+  reverb and a compressor. The `AudioContext` starts on the first click or key; `M` mutes.
+  Every parameter is a pure, clamped function, tested for bounds with NaN, ±Infinity and
+  extreme inputs.
+- **Round / match loop** (`game/Match.js`): `PHASE.READY / FIGHT / ROUND_OVER / MATCH_OVER`,
+  first to N rounds, instant rematch, banners and score in the HUD.
+- **Local 2P and spectating**: each fighter is driven by a human input source or its own
+  seeded sparring AI (`match.setControl(i, 'human' | 'ai')`). Up to four gamepads are polled
+  with latched button edges; `G` hands the partner to a second pad, `O` hands your sword to
+  an AI.
+- **PvP serialization** (`net/serialization.js`):
+  - `encodeInputFrame(intent, tick)` / `decodeInputFrame(bytes)`: 25 bytes per fighter per
+    tick (u32 tick, flag bits, int16 axes, uint16 crouch). Quantisation is idempotent, and
+    the local player's intent goes through the same codec, so every peer integrates
+    identical numbers.
+  - `createSnapshot(match)` / `applySnapshot(match, snapshot)`: the complete simulation
+    (bodies, swords, springs, footwork, hit volumes, ragdolls, controllers, both AIs and
+    their RNG state, binds, swing tracks, round flow) as ~38 KB of plain JSON. A match
+    restored from a snapshot continues bit-identically, which is what rollback, late join,
+    desync checks and replays need.
 
 ### Project layout
 
 ```
 src/
   main.js                 entry point
-  game/Match.js           the simulation: fighters, AI, combat, hitstop, rounds
-  game/Game.js            presentation: renderer, world, input, effects, HUD
-  core/                   FixedLoop, Input (KBM + gamepad), PlayerIntent, intent
+  game/Match.js           the simulation: fighters, AIs, combat, hitstop, round / match flow
+  game/Game.js            presentation: renderer, world, input, effects, audio, HUD, modes
+  game/cameraModes.js     First-person / Over-the-shoulder / Free orbit
+  core/                   FixedLoop, Input (KBM + up to 4 gamepads), PlayerIntent, intent
+  net/serialization.js    input frames, snapshots (lockstep / rollback plumbing)
+  audio/                  CombatAudio (Web Audio synth), audioParams (pure, testable)
   math/                   util, springs
   ik/TwoBoneIK.js         analytical two-bone IK + basis helpers
   physics/                SwordBody (PD-driven rigid sword), collision (swept segments),
@@ -243,15 +323,17 @@ src/
   combat/                 CombatSystem, Hitboxes, Vitals, impact maths
   warrior/                Warrior, WarriorRig, Longsword, CombatController, Footwork,
                           PoseState, SparringAI
-  world/Arena.js          arena, sky, lighting, environment map
-  camera/                 BodycamRig (first person), CameraRig (over the shoulder),
+  world/                  Arena (sand, sky, lighting), Courtyard (walls, towers, props),
+                          Landscape (forest, mountains)
+  camera/                 FirstPersonRig (head mount), CameraRig (over the shoulder),
                           OrbitRig (free orbit)
-  render/                 BodycamPipeline (passes and shaders), BodycamSettings (presets,
+  render/                 LensPipeline (passes and shaders), LensSettings (presets,
                           persistence), opticsMath (the shader maths, testable)
   fx/                     SwordTrail, Particles (sparks, dust)
   ui/                     Hud (vitals, callouts, guard pad, controls, telemetry),
                           OpticsPanel (live tuning)
-  debug/DebugView.js      target-pose ghost, hit capsules, IK markers, contact marker
+  debug/                  DebugView (target-pose ghost, hit capsules, IK markers),
+                          FrameProfiler (frame, sim and per-pass timing)
 tests/                    node:test suites (no browser needed)
 ```
 
@@ -262,6 +344,10 @@ muscles are chasing, grip, elbow and anchor markers, and the last contact point.
 opens the combat telemetry log: clash speed, which part of the blade met it, parry leverage,
 edge alignment and hitstop; hit zone, kind, contact speed, edge or point alignment and
 damage; and every miss's evasion margin and reason, plus live bind and centreline status.
+Above the log, frame timing: smoothed frame time and fps with the worst frame of the last
+second, simulation time and ticks per frame, per-pass render time (scene, velocity, blur,
+exposure, lens — real GPU time via `EXT_disjoint_timer_query_webgl2` where the browser
+offers it, CPU submission time otherwise), draw calls and triangles.
 
 In development builds the game is exposed as `window.__swords`. `__swords.match` is the
 simulation, and `__swords.input.inject({ dx, dy, buttons: { 0: true } })` drives the player
@@ -269,9 +355,25 @@ without pointer lock.
 
 ### Tests
 
-`npm test` runs 59 tests with `node:test`, without a browser:
+`npm test` runs 87 tests with `node:test`, without a browser:
 
-- bodycam: spring stability under hostile frame times (2 kHz to 0.5 s stalls) and
+- sword freeze: 45 s of bind-heavy sparring over three seeds never leaves a blade frozen or
+  pinned, and a pre-penetrated sustained contact keeps its slide instead of rewinding;
+- head camera: the lens sits in the visor line ahead of the head, the ready guard keeps the
+  leading hand, cross and blade tip in frame at long and close measure, FOV compensation,
+  and the First-person naming of the camera modes;
+- models: triangle and draw budgets, smooth shading, tabard flaps vs thighs, elbows vs
+  trunk and the blade vs its owner's body across stances, crouches, leans and swings;
+- audio: every synthesis parameter finite and bounded for any input, loudness monotonic
+  with impact speed / tip speed / damage, edge-on-edge and strong-on-weak timbre, breathing
+  vs stamina, stereo panning, and a silent no-op without Web Audio;
+- rounds: READY locks (and drains) inputs, the bell, KO → ROUND_OVER → next round, first to
+  N → MATCH_OVER, rematch, double knock-down, AI-vs-AI, local 2P control hand-over;
+- serialization: frame size, exact flags, quantisation bounds and idempotence, garbage
+  clamping, lockstep peers from the same bytes, JSON snapshots restored into a different
+  match continuing bit-identically, rollback, and a snapshot taken mid-knockout;
+- frame profiler: smoothing, worst-frame window, sim ticks, per-pass timing, summary;
+- first-person: spring stability under hostile frame times (2 kHz to 0.5 s stalls) and
   impulses, under-damped step response, calm vs raw horizon tilt, level horizon at zero
   sway, crouch and lean-back moving the lens, footfall decay, riding the ragdoll, and
   render/simulation decoupling;
@@ -297,10 +399,13 @@ without pointer lock.
    spring-damped joints, analog guard / swings / feints / leaning / crouching.~~
 2. ~~**Steel and flesh**: swept blade collisions, parries and binds, hit physics,
    stamina/posture, knock-downs, close-range sparring AI.~~
-3. ~~**Bodycam**: spring-damped body-worn first-person camera, velocity motion blur,
+3. ~~**First-person lens**: spring-damped first-person camera, velocity motion blur,
    optical lens and sensor pipeline, live tuning.~~
-4. Bind techniques (winding, *Durchwechseln*, thrusts from the bind), grappling at the
+4. ~~**Head camera, sound, rounds**: visor-line camera, freeze fix, clean low-poly
+   warriors, castle courtyard, procedural audio, match loop, local 2P / spectator, input
+   frames and snapshots.~~
+5. Bind techniques (winding, *Durchwechseln*, thrusts from the bind), grappling at the
    cross, partial disarms; armour zones that turn edges.
-5. Networked PvP: authoritative server, client prediction and rollback over the fixed
-   tick (the `Match` and `WarriorIntent` are already shaped for it).
-6. Matchmaking, more weapons (arming sword, messer, spear), more arenas, sound.
+6. Networked PvP: rollback over the fixed tick on top of the input frames and snapshots,
+   relay / authoritative server, matchmaking.
+7. More weapons (arming sword, messer, spear) and more arenas.

@@ -385,5 +385,6 @@ export function poseRigFromRagdoll(rig, p) {
     poseLimb(leg.thigh, leg.shin, p[i === 0 ? J.KNEE_L : J.KNEE_R], p[i === 0 ? J.ANKLE_L : J.ANKLE_R], _fwd);
     leg.foot.quaternion.copy(FOOT_FROM_SHIN);
   }
+  rig.updateTabard();
   rig.root.updateMatrixWorld(true);
 }

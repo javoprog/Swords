@@ -1,21 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
-import { BodycamRig } from '../src/camera/BodycamRig.js';
+import { FirstPersonRig, renderFov } from '../src/camera/FirstPersonRig.js';
+import { CAMERA_MODES } from '../src/game/cameraModes.js';
+import { JOINT } from '../src/physics/Ragdoll.js';
+import { barrelEdgeScale } from '../src/render/opticsMath.js';
+import { SWORD } from '../src/warrior/Longsword.js';
 import { createIntent, resetIntentEdges } from '../src/core/intent.js';
 import { Match } from '../src/game/Match.js';
 import { createRng } from '../src/math/util.js';
-import { BodycamSettings, PRESETS } from '../src/render/BodycamSettings.js';
+import { LensSettings, PRESETS } from '../src/render/LensSettings.js';
 
 const DT = 1 / 120;
 const ASPECT = 16 / 9;
 
 function setup({ shake = 1 } = {}) {
   const match = new Match({ mode: 'passive' });
-  const settings = new BodycamSettings({ persist: false });
+  const settings = new LensSettings({ persist: false });
   settings.shake = shake;
   const camera = new PerspectiveCamera(70, ASPECT, 0.03, 400);
-  const rig = new BodycamRig(camera, settings);
+  const rig = new FirstPersonRig(camera, settings);
   const intent = createIntent();
   intent.crouch = 0.12;
   return { match, settings, camera, rig, intent };
@@ -159,8 +163,8 @@ test('a downed fighter takes the lens with them', () => {
 test('rendering never touches the simulation: any frame rate, identical 120 Hz results', () => {
   const run = (withCamera) => {
     const match = new Match({ seed: 77, mode: 'full' });
-    const settings = new BodycamSettings({ persist: false });
-    const rig = new BodycamRig(new PerspectiveCamera(70, ASPECT, 0.03, 400), settings);
+    const settings = new LensSettings({ persist: false });
+    const rig = new FirstPersonRig(new PerspectiveCamera(70, ASPECT, 0.03, 400), settings);
     Object.assign(settings, PRESETS.raw);
     const rng = createRng(9);
     const it = createIntent();
@@ -183,4 +187,59 @@ test('rendering never touches the simulation: any frame rate, identical 120 Hz r
     return JSON.stringify([match.tickCount, match.score, s(match.player), s(match.partner)]);
   };
   assert.equal(run(true), run(false));
+});
+
+test('the lens is mounted in the head: eye height, just in front of the visor', () => {
+  const ctx = setup();
+  play(ctx, 1);
+  const p = ctx.match.player;
+  const head = p.joints[JOINT.HEAD];
+  const lens = ctx.camera.position;
+  const facing = new Vector3(-Math.sin(p.curr.yaw), 0, -Math.cos(p.curr.yaw));
+  const ahead = lens.clone().sub(head).dot(facing);
+  assert.ok(ahead > 0.1 && ahead < 0.2, `lens ${ahead.toFixed(3)} m in front of the head centre`);
+  assert.ok(Math.abs(lens.y - head.y) < 0.05, 'on the eye line');
+  assert.ok(lens.y - p.anchor.y > 0.2, 'well above the shoulders (not a chest mount)');
+});
+
+test('first-person readability: ready guard keeps hand, cross and blade in frame', () => {
+  for (const distance of [4.4, 1.7]) {
+    const ctx = setup();
+    Object.assign(ctx.settings, PRESETS.raw);
+    ctx.match.partner.spawn(new Vector3(0, 0, 2.2 - distance), Math.PI);
+    play(ctx, 2);
+    const p = ctx.match.player;
+    assert.equal(p.controller.stanceName, 'Mittelhut', 'ready guard is a raised middle guard');
+    const ndc = (v) => v.clone().project(ctx.camera);
+    const inFrame = (v, margin = 0.95) => Math.abs(v.x) < margin && Math.abs(v.y) < margin && v.z < 1;
+    const hand = ndc(p.joints[JOINT.WRIST_R]);
+    const cross = ndc(p.body.pointWorld(new Vector3(0, SWORD.guardY, 0), new Vector3()));
+    const tip = ndc(p.body.pointWorld(new Vector3(0, SWORD.tipY, 0), new Vector3()));
+    const foe = ndc(ctx.match.partner.joints[JOINT.HEAD]);
+    assert.ok(inFrame(hand), `leading hand at ${hand.y.toFixed(2)}`);
+    assert.ok(inFrame(cross), `crossguard at ${cross.y.toFixed(2)}`);
+    assert.ok(inFrame(tip), 'blade tip in frame');
+    assert.ok(inFrame(foe) && foe.y > 0.2, `opponent's head in the upper frame (${foe.y.toFixed(2)})`);
+  }
+});
+
+test('render FOV compensates barrel distortion so the requested FOV holds', () => {
+  const settings = new LensSettings({ persist: false });
+  for (const k of [0, 0.14, 0.3]) {
+    settings.distortion = k;
+    settings.fov = 102;
+    const v = renderFov(settings, ASPECT);
+    const hRender = 2 * Math.atan(Math.tan((v * Math.PI) / 360) * ASPECT);
+    const kept = Math.tan(hRender / 2) * barrelEdgeScale(ASPECT, k, k * 0.45);
+    assert.ok(Math.abs(kept - Math.tan((102 * Math.PI) / 360)) < 1e-9, `distortion ${k}`);
+  }
+});
+
+test('first-person is the default camera, named consistently', () => {
+  assert.equal(CAMERA_MODES[0].id, 'firstPerson');
+  assert.equal(CAMERA_MODES[0].label, 'First-person');
+  assert.deepEqual(
+    CAMERA_MODES.map((m) => m.id),
+    ['firstPerson', 'shoulder', 'orbit'],
+  );
 });
