@@ -1,0 +1,22 @@
+{
+  "name": "swords",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser-based, physics- and IK-driven ancient sword-fighting PvP with geometric skeleton warriors.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
